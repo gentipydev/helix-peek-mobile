@@ -56,10 +56,15 @@ HelixPeek AI is for research and education. It is not a medical device and does 
   optional (the GitHub Pages site works).
 - **Privacy policy:** <https://gentipydev.github.io/helix-peek-mobile/privacy>.
 
-## Graphics still needed
+## Graphics (`store/play/`)
 
-- App icon, 512 × 512 PNG, 32-bit, ≤ 1 MB.
-- Feature graphic, 1024 × 500 PNG or JPEG, no alpha.
-- Phone screenshots, 2–8, 16:9 or 9:16, each side 320–3840 px. Suggested set: the
-  gene page, a residue sheet with ESM-2 and AVI, the ClinVar page, the fold, a zoom
-  stop (organ or chromosome), the build card, a Peptide LM stage.
+Made 2026-11-19 from the app on the iPhone 17 Pro simulator, iOS status bar and home
+indicator cropped off (1206 × 2412, Play's 2:1 limit), every protein HBB.
+
+- `icon-512.png`: the app icon (iOS's 1024 master), 512 × 512, 32-bit.
+- `feature-graphic-1024x500.png`: the home screen's helix and wordmark.
+- `screenshots/`, in listing order: gene page, ESM-2 on the protein page, the residue
+  sheet at Glu7, the fold (PDB 2DN1), the ClinVar page, the zoom's bone-marrow stop,
+  chromosome 11, the Peptide LM's Tokenise stage.
+
+Retake them after a visible change to those pages.
