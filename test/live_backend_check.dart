@@ -1,4 +1,4 @@
-// An end-to-end check against a running backend, which in turn calls NCBI.
+// An end-to-end check against a running backend and the storage it names.
 //
 // Opt-in, like the render checks: it is skipped unless LIVE_BACKEND is set, so
 // the default `flutter test` stays offline and deterministic.
@@ -10,22 +10,16 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:helixpeek/core/biology/gene_record.dart';
-import 'package:helixpeek/core/catalog/gene_query.dart';
 import 'package:helixpeek/core/catalog/protein_target.dart';
 import 'package:helixpeek/core/catalog/protein_track.dart';
 import 'package:helixpeek/core/evidence/gene_clinvar.dart';
 import 'package:helixpeek/core/evidence/gene_impact.dart';
 import 'package:helixpeek/core/evidence/protein_constraint.dart';
-import 'package:helixpeek/core/network/api_client.dart';
-import 'package:helixpeek/core/network/api_exception.dart';
 import 'package:helixpeek/core/network/dio_api_client.dart';
 import 'package:helixpeek/core/network/track_client.dart';
 import 'package:helixpeek/features/gene_lookup/data/datasources/gene_remote_data_source.dart';
 import 'package:helixpeek/features/gene_lookup/data/models/gene_record_dto.dart';
-import 'package:helixpeek/features/gene_lookup/data/repositories/gene_repository_impl.dart';
 import 'package:helixpeek/features/gene_lookup/data/repositories/protein_catalog_repository.dart';
-import 'package:helixpeek/features/gene_lookup/domain/usecases/fetch_gene.dart';
 
 void main() {
   final String baseUrl = Platform.environment['LIVE_BACKEND'] ?? '';
@@ -65,7 +59,8 @@ void main() {
     for (final ProteinTarget target in catalog.all) {
       // The record the walk opens on, read the way the walk reads it. The
       // four slice genes -- oxytocin, relaxin, glucagon, amylase -- are the
-      // ones the old /gene route could not fetch at all.
+      // ones the old /gene route could not fetch at all. That route was
+      // retired on 2026-11-20, and its two checks with it.
       final GeneRecordDto record = await TrackGeneDataSource(
         tracks,
       ).fetchGene(target.query);
@@ -107,58 +102,4 @@ void main() {
     expect(held, greaterThan(30 * 1024 * 1024));
     await GeneClinVar.load(catalog.bySlug('dystrophin')!, tracks: tracks);
   }, timeout: const Timeout(Duration(minutes: 10)));
-
-  test('fetches human insulin through the real client stack', () async {
-    if (baseUrl.isEmpty) {
-      markTestSkipped('set LIVE_BACKEND to run against a live backend');
-      return;
-    }
-
-    final ApiClient client = DioApiClient(
-      baseUrl: baseUrl,
-      timeout: const Duration(seconds: 30),
-    );
-    final FetchGene fetchGene = FetchGene(
-      GeneRepositoryImpl(GeneRemoteDataSourceImpl(client)),
-    );
-
-    final GeneRecord record = await fetchGene(catalog.bySlug('insulin')!.query);
-
-    expect(record.gene, 'INS');
-    expect(record.start, 4986);
-    expect(record.lengthBp, 1431);
-    expect(record.exons.length, 3);
-    expect(record.protein!.product, 'insulin preproprotein');
-    expect(record.peptides.map((Peptide p) => p.translation).toList(), <String>[
-      'FVNQHLCGSHLVEALYLVCGERGFFYTPKT',
-      'EAEDLQVGQVELGGGPGAGSLQPLALEGSLQ',
-      'GIVEQCCTSICSLYQLENYCN',
-    ]);
-  }, timeout: const Timeout(Duration(seconds: 60)));
-
-  test('surfaces the backend detail for an unknown gene', () async {
-    if (baseUrl.isEmpty) {
-      markTestSkipped('set LIVE_BACKEND to run against a live backend');
-      return;
-    }
-
-    final GeneRemoteDataSource source = GeneRemoteDataSourceImpl(
-      DioApiClient(baseUrl: baseUrl, timeout: const Duration(seconds: 30)),
-    );
-
-    await expectLater(
-      source.fetchGene(
-        const GeneQuery(slug: 'brca1', accession: 'NG_007114', gene: 'BRCA1'),
-      ),
-      throwsA(
-        isA<ServerApiException>()
-            .having((ServerApiException e) => e.statusCode, 'statusCode', 404)
-            .having(
-              (ServerApiException e) => e.userMessage,
-              'userMessage',
-              contains('BRCA1'),
-            ),
-      ),
-    );
-  }, timeout: const Timeout(Duration(seconds: 60)));
 }
