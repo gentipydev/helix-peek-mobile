@@ -5,6 +5,7 @@ import 'core/constants/app_constants.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
 import 'features/peptide_lm/peptide_lm_routes.dart';
+import 'features/replication/replication_routes.dart';
 import 'features/search/presentation/widgets/build_ready_listener.dart';
 import 'features/zoom/zoom_routes.dart';
 
@@ -33,22 +34,9 @@ class HelixPeekApp extends StatelessWidget {
 
 }
 
-/// The walk's routes with the zoom's and the peptide language model's spread
-/// in after them. They are handed over here, at the root, so that core never
-/// names a feature for them.
+/// The walk's routes with replication's, the zoom's and the peptide language
+/// model's spread in after them. They are handed over here, at the root, so
+/// that core never names a feature for them.
 final GoRouter _router = buildAppRouter(
-  extra: <RouteBase>[...zoomRoutes, ...peptideLmRoutes, ..._replicationLinks],
+  extra: <RouteBase>[...replicationRoutes, ...zoomRoutes, ...peptideLmRoutes],
 );
-
-/// DNA Replication was removed on 2026-11-13. Links saved to it, at
-/// `/replication` or from when it was a lab flow, open home.
-final List<RouteBase> _replicationLinks = <RouteBase>[
-  GoRoute(path: '/replication', redirect: _home),
-  GoRoute(
-    path: '${RoutePaths.lab}/replication',
-    redirect: _home,
-    routes: <RouteBase>[GoRoute(path: ':slug', redirect: _home)],
-  ),
-];
-
-String _home(BuildContext context, GoRouterState state) => RoutePaths.home;

@@ -98,6 +98,11 @@ class _HomeState extends State<_Home> {
                             onPressed: () => context.push(RoutePaths.search),
                           ),
                           ProteinAnalysesCta(
+                            label: 'DNA Replication',
+                            onPressed: () =>
+                                context.push(RoutePaths.replication),
+                          ),
+                          ProteinAnalysesCta(
                             label: 'Peptide Language Model',
                             onPressed: () => context.push(RoutePaths.peptideLm),
                           ),
