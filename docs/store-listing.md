@@ -36,8 +36,14 @@ Beyond the curated set, search the reviewed human proteome and build a protein o
 ZOOM
 From the body down to the gene's DNA: the organs where its RNA is raised (Expression Atlas), a specimen of the organ, a tissue section, the cell, the nucleus, a metaphase chromosome, the band, the gene's chromatin and its double helix.
 
+DNA REPLICATION
+A guided tour of a human origin of replication, from licensing to two forks. ORC, Cdc6 and Cdt1 load two MCM2–7 rings; Cdc45 and GINS fire them as CMG helicases; then one fork is followed through two Okazaki fragments: RPA, topoisomerase II, primase and Pol α, PCNA loaded by RFC, Pol ε and Pol δ, FEN1 and DNA ligase I. Play it, step by chapter or scrub. The sequence is illustrative, and every source is linked.
+
 PEPTIDE LANGUAGE MODEL
 A small transformer trained on the curated proteins' peptides, played back from one recorded run, stage by stage: tokens, embeddings, attention, feed-forward, prediction, loss, backpropagation, AdamW updates, and 200 training steps. Every number on screen is the run's own.
+
+HOW TO USE
+A four-card guide opens on first launch, and again from "How to use" on the home screen: picking a protein, the walk's pages, the evidence a tap opens, and the zoom.
 
 PRIVACY
 No account, no ads, no analytics, no tracking.
@@ -67,4 +73,8 @@ indicator cropped off (1206 × 2412, Play's 2:1 limit), every protein HBB.
   sheet at Glu7, the fold (PDB 2DN1), the ClinVar page, the zoom's bone-marrow stop,
   chromosome 11, the Peptide LM's Tokenise stage.
 
-Retake them after a visible change to those pages.
+Retake them after a visible change to those pages. 1.1.0 changes none of them: it
+adds DNA Replication and the guide, and two entries to the home screen, which no
+screenshot shows (the feature graphic is the helix and the wordmark alone). Neither
+addition has a screenshot here. Play takes eight phone screenshots at most, so one
+of these would give way to it.
