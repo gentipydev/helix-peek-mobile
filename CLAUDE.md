@@ -139,6 +139,25 @@ Git: commit the session's own changes locally. Never push, in any form.
   The builds are the app's (see "How data arrives" 4), each pinned at the
   top of both tabs while it runs. Search is not the walk; it reaches the
   walk only by opening `/gene/<slug>`.
+- Home's guide (`lib/features/home/presentation/guide/`, the user's ask of
+  2026-12-16): four cards on a bottom sheet over home, on picking a protein,
+  walking it, its evidence and the zoom (`guideCards`), swiped through or
+  stepped with Next, and put away from any card (Skip, a drag down, a tap
+  outside, Back). Home opens it by itself once an install: `main` reads
+  `GuideSeen` (`data/guide_seen.dart`, a file in the support directory, kept
+  as `InstallId` keeps its id) before the first frame and hands it over at
+  the root; home reads it nullably and marks it the moment the guide opens.
+  Pumped with no mark, as the router's tests pump it, home opens nothing by
+  itself. "How to use" opens it again: a quiet link under home's rows and
+  not one of them (`HowToUse`; the user's pick over another row and a corner
+  button). A card names a control as the app writes it, between square
+  brackets, and `guide_words_test` holds each name to the file that draws
+  it: rename a tab, a page or a pill, and that test says which card to
+  change. The sheet is held at its tallest card, measured, so it does not
+  resize from card to card; past four fifths of the screen a card scrolls.
+  Under reduced motion it neither rises nor slides. Home's column scrolls
+  where it does not fit, a large text size on a small phone, where it used
+  to overflow.
 - `lib/features/zoom/`: the zoom (see "Zoom" below).
 - `lib/features/peptide_lm/`: the peptide language model's recorded training
   run, stage by stage (see "Peptide Language Model" below).

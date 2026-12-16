@@ -27,6 +27,11 @@ the twenty, without their hand-checked prose, its regions read from UniProt's
 processing features, and without a ClinVar, AlphaGenome or fold track. The
 screen opens it once its ESM-2 track has landed.
 
+The home screen offers the walk (Protein Analyses) and the Peptide Language
+Model. On an install's first launch a four-card guide opens over it: picking
+a protein, the walk's pages, the evidence a tap opens, and the zoom. "How to
+use", under home's rows, opens it again.
+
 ## Running
 
 Copy `.env.example` to `.env`, then run `flutter run`. `API_BASE_URL` selects
