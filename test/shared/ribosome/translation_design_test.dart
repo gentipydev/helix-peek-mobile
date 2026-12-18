@@ -27,11 +27,11 @@ void main() {
         'UAG',
       );
       expect(
-        'AUG'.split('').map(TranslationPainter.anticodonBase).join(),
+        'AUG'.split('').map(TranslationTimeline.anticodonBase).join(),
         'UAC',
       );
       expect(
-        'GAC'.split('').map(TranslationPainter.anticodonBase).join(),
+        'GAC'.split('').map(TranslationTimeline.anticodonBase).join(),
         'CUG',
       );
       expect(

@@ -293,6 +293,132 @@ void main() {
     });
   });
 
+  group('what is drawn of what was only computed', () {
+    test('a tRNA sets off before its codon’s beat, and leaves after it', () {
+      final int beat = ins.beatOfCodon(5);
+      // Codon 6's tRNA is on its way in from 0.6 of codon 5's beat.
+      expect(ins.stateAt(ins.beatStart(beat + 0.59)).incoming, isNull);
+      final TrnaSlot coming = ins
+          .stateAt(ins.beatStart(beat + 0.8))
+          .incoming!;
+      expect(coming.codon, 6);
+      expect(coming.charged, isTrue);
+      expect(coming.presence, closeTo(0.5, 1e-9));
+      // Codon 3's, which left E as codon 4's beat ended, is out of sight
+      // half way through codon 5's.
+      final TrnaSlot going = ins.stateAt(ins.beatStart(beat + 0.25)).outgoing!;
+      expect(going.codon, 3);
+      expect(going.charged, isFalse);
+      expect(going.presence, closeTo(0.5, 1e-9));
+      expect(ins.stateAt(ins.beatStart(beat + 0.51)).outgoing, isNull);
+      // No tRNA comes for the stop codon, and none before the first.
+      expect(
+        ins
+            .stateAt(ins.beatStart(ins.beatOfCodon(110) + 0.9))
+            .incoming,
+        isNull,
+      );
+      expect(ins.stateAt(ins.beatStart(ins.beatOfCodon(2) + 0.2)).outgoing, isNull);
+      // The first one in sets off as the large subunit joins.
+      expect(ins.stateAt(ins.beatStart(3.9)).incoming!.codon, 2);
+    });
+
+    test('names the signal peptide and each mature chain on the chain', () {
+      expect(
+        ins.regions.map((ChainRegion r) => (r.name, r.first, r.last)),
+        <(String, int, int)>[
+          ('signal peptide', 0, 23),
+          ('insulin B chain', 24, 53),
+          ('C-peptide', 56, 86),
+          ('insulin A chain', 89, 109),
+        ],
+      );
+      expect(ins.regions.first.kind, ChainRegionKind.signalPeptide);
+      // Each mature chain wears its own colour of the walk's three.
+      expect(
+        ins.regions.skip(1).map((ChainRegion r) => r.ordinal),
+        <int>[0, 1, 2],
+      );
+      expect(ins.regionOf(0)!.name, 'signal peptide');
+      expect(ins.regionOf(54), isNull);
+      expect(ins.regionOf(109)!.name, 'insulin A chain');
+      expect(tp53.regions, isEmpty);
+    });
+
+    test('brings signal recognition particle once the peptide is out', () {
+      final (double opens, _) = ins.srpWindow!;
+      final (double from, double to) = ins.srpArrival!;
+      expect(from, opens);
+      expect(
+        to,
+        closeTo(opens + TranslationTimeline.srpBeats / ins.beats, 1e-12),
+      );
+      expect(ins.stateAt(opens - 1e-6).srp, 0);
+      expect(ins.stateAt((from + to) / 2).srp, closeTo(0.5, 1e-9));
+      expect(ins.stateAt(to).srp, 1);
+      expect(ins.stateAt(1).srp, 1);
+      expect(tp53.srpArrival, isNull);
+      expect(tp53.stateAt(0.5).srp, 0);
+    });
+
+    test('clips the first methionine where residue 2 is small', () {
+      final (double from, double to) = ins.metClipWindow!;
+      expect(
+        from,
+        closeTo(
+          ins.firstExit! + TranslationTimeline.metClipLead / ins.beats,
+          1e-12,
+        ),
+      );
+      expect(ins.stateAt(from).metClip, 0);
+      expect(ins.stateAt((from + to) / 2).metClip, closeTo(0.5, 1e-9));
+      expect(ins.stateAt(to).metClip, 1);
+      // The methionine is out of the tunnel before it is clipped.
+      expect(ins.stateAt(from).inTunnel(0), isFalse);
+      // A chain whose residue 2 is large keeps it.
+      expect(tp53.metClipWindow, isNull);
+      expect(tp53.stateAt(1).metClip, 0);
+    });
+
+    test('counts residues and bases smoothly through the cycle', () {
+      for (final TranslationTimeline timeline in all.values) {
+        expect(timeline.madeAt(0), 0);
+        expect(timeline.madeAt(1), timeline.protein.length);
+        expect(timeline.alongAt(0), 0);
+        double made = 0;
+        double along = 0;
+        for (int i = 0; i <= 4000; i++) {
+          final double t = i / 4000;
+          expect(timeline.madeAt(t), greaterThanOrEqualTo(made));
+          expect(timeline.alongAt(t), greaterThanOrEqualTo(along));
+          made = timeline.madeAt(t);
+          along = timeline.alongAt(t);
+          // Never more than a codon from where the cycle itself is.
+          final TranslationState s = timeline.stateAt(t);
+          expect((made - s.residues).abs(), lessThanOrEqualTo(1 + 1e-9));
+          expect((along - s.ribosome).abs(), lessThanOrEqualTo(3 + 1e-9));
+        }
+        // At a beat's start the two agree.
+        final double beat = timeline.beatStart(timeline.beatOfCodon(7));
+        expect(timeline.madeAt(beat), closeTo(6, 1e-9));
+        expect(
+          timeline.alongAt(beat),
+          closeTo(timeline.stateAt(beat).ribosome, 1e-9),
+        );
+      }
+    });
+
+    test('puts the last decay codon on the timeline', () {
+      expect(ins.nmdThresholdT, ins.beatStart(ins.beatOfCodon(44)));
+      final TranslationTimeline bare = TranslationTimeline.raw(
+        mrna: 'ATGGCCTTTTAAGG',
+        cdsStart: 0,
+        protein: 'MAF',
+      );
+      expect(bare.nmdThresholdT, isNull);
+    });
+  });
+
   test('refuses a record with nothing to translate', () {
     final GeneRecord bare = _gene('ins');
     final GeneRecord noncoding = GeneRecord(

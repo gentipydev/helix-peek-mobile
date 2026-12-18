@@ -6,15 +6,16 @@ import '../../../../core/theme/anatomy_colors.dart';
 import '../../../../shared/anatomy/anatomy_layout.dart';
 import '../../../../shared/anatomy/anatomy_stages.dart';
 import '../../../../shared/motion/timeline_controller.dart';
+import '../../../../shared/ribosome/caption_generator.dart';
 import '../../../../shared/ribosome/director.dart';
 import '../../../../shared/ribosome/translation_flight.dart';
 import '../../../../shared/ribosome/translation_painter.dart';
-import '../../../../shared/ribosome/translation_player.dart';
 import '../../../../shared/ribosome/translation_timeline.dart';
 
 /// The ribosome as the walk plays it from the transcript page: the record's
-/// whole translation on the shared [TranslationPlayer], and then the chain it
-/// made flying into its cells on the protein page, which is the walk's own.
+/// whole translation on the shared `TranslationPlayer`, told and paced by its
+/// [director], and then the chain it made flying into its cells on the
+/// protein page, which is the walk's own.
 ///
 /// It holds the clocks and where the chain sets off from, and nothing of the
 /// walk: the screen says where the player stands, turns to the protein page
@@ -33,14 +34,18 @@ final class WalkRibosome {
     required AnatomyModel model,
   }) {
     final TranslationTimeline timeline = TranslationTimeline.of(model);
-    final TranslationDirector director = TranslationDirector(timeline);
+    final TranslationDirector director = TranslationDirector(
+      timeline,
+      captions: CaptionGenerator(timeline, model.record),
+    );
     return WalkRibosome._(
       timeline: timeline,
       director: director,
+      // Played as the director tells it: its stretches, at its pace.
       controller: TimelineController(
         vsync: vsync,
-        timeline: timeline,
-        beat: TranslationPlayer.beat,
+        timeline: director.show,
+        beat: director.beat,
         speedCurve: director.curve,
       ),
       flight: AnimationController(

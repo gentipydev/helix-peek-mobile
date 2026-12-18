@@ -40,6 +40,57 @@ enum TranslationPhase {
   dissociation,
 }
 
+/// What a named stretch of the chain is.
+enum ChainRegionKind {
+  /// The signal peptide, cut away once the chain is through the membrane.
+  signalPeptide,
+
+  /// A mature chain: what the record's `mat_peptide` features keep.
+  mature,
+}
+
+/// A named stretch of the chain: the signal peptide, or one mature chain.
+@immutable
+final class ChainRegion {
+  const ChainRegion({
+    required this.kind,
+    required this.first,
+    required this.last,
+    required this.name,
+    this.ordinal = 0,
+  });
+
+  final ChainRegionKind kind;
+
+  /// Its first and last residue, counted from 0 at the N terminus.
+  final int first;
+  final int last;
+
+  /// What the record calls it.
+  final String name;
+
+  /// Which of the mature chains' colours it wears: the walk's own ordinal,
+  /// which copies of one product share.
+  final int ordinal;
+
+  bool holds(int residue) => residue >= first && residue <= last;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChainRegion &&
+      other.kind == kind &&
+      other.first == first &&
+      other.last == last &&
+      other.name == name &&
+      other.ordinal == ordinal;
+
+  @override
+  int get hashCode => Object.hash(kind, first, last, name, ordinal);
+
+  @override
+  String toString() => 'ChainRegion($name, $first to $last)';
+}
+
 /// One tRNA on the ribosome.
 @immutable
 final class TrnaSlot {
@@ -56,7 +107,11 @@ final class TrnaSlot {
   /// is on its way out.
   final bool charged;
 
-  /// 0 to 1: arriving in the A site, leaving from E, or simply there.
+  /// 0 to 1: how far it has come. In the A site, from where it waits outside
+  /// the ribosome to its codon, eased; in E, 1 on its codon and 0 once it
+  /// has stepped off it; on its way in or out, the far side of that, between
+  /// there and out of sight. Even in time for all but the A site's: what is
+  /// drawn eases each as its path asks. 1 for a tRNA simply there.
   final double presence;
 
   @override
@@ -95,7 +150,11 @@ final class TranslationState {
     this.e,
     this.p,
     this.a,
+    this.incoming,
+    this.outgoing,
     this.releaseFactor = 0,
+    this.srp = 0,
+    this.metClip = 0,
   });
 
   final TranslationPhase phase;
@@ -120,8 +179,26 @@ final class TranslationState {
   final TrnaSlot? p;
   final TrnaSlot? a;
 
-  /// A release factor in the A site, 0 to 1.
+  /// The next codon's tRNA, on its way to where it waits beside the A site
+  /// while the ribosome moves on: [TrnaSlot.presence] is how far it has come.
+  final TrnaSlot? incoming;
+
+  /// The tRNA that has just left E, on its way out of sight:
+  /// [TrnaSlot.presence] falls to 0 as it goes.
+  final TrnaSlot? outgoing;
+
+  /// A release factor on its way into the A site, 0 to 1.
   final double releaseFactor;
+
+  /// Signal recognition particle on its way to the signal peptide, 0 to 1,
+  /// and 1 while it holds it: 0 until the whole signal peptide is out of the
+  /// tunnel, and for a chain that has none.
+  final double srp;
+
+  /// How far methionine aminopeptidase has got with the first methionine, 0
+  /// to 1: it arrives, cuts, and leaves with it. 0 for a chain that keeps its
+  /// methionine; 1 once it is gone.
+  final double metClip;
 
   /// How many residues the chain has: never fewer than a moment before.
   final int residues;
@@ -159,7 +236,11 @@ final class TranslationState {
       other.e == e &&
       other.p == p &&
       other.a == a &&
+      other.incoming == incoming &&
+      other.outgoing == outgoing &&
       other.releaseFactor == releaseFactor &&
+      other.srp == srp &&
+      other.metClip == metClip &&
       other.residues == residues &&
       other.chainShift == chainShift;
 
@@ -174,7 +255,11 @@ final class TranslationState {
     e,
     p,
     a,
+    incoming,
+    outgoing,
     releaseFactor,
+    srp,
+    metClip,
     residues,
     chainShift,
   );
@@ -206,6 +291,7 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
     required this.protein,
     required this.junctions,
     required this.signalPeptideLength,
+    this.regions = const <ChainRegion>[],
   }) : assert(protein.isNotEmpty, 'a coding sequence to translate');
 
   /// A timeline over letters given directly, for a test that needs a shape
@@ -217,12 +303,14 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
     required String protein,
     List<int> junctions = const <int>[],
     int signalPeptideLength = 0,
+    List<ChainRegion> regions = const <ChainRegion>[],
   }) : this._(
          mrna: mrna,
          cdsStart: cdsStart,
          protein: protein,
          junctions: junctions,
          signalPeptideLength: signalPeptideLength,
+         regions: regions,
        );
 
   /// [record] must make a protein and have an mRNA the walk draws.
@@ -253,7 +341,80 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
             i,
       ]),
       signalPeptideLength: model.record.signalPeptide?.translation.length ?? 0,
+      regions: _regionsOf(model, protein.length),
     );
+  }
+
+  /// The signal peptide and the mature chains, as the walk's protein and
+  /// chains pages name and number them.
+  static List<ChainRegion> _regionsOf(AnatomyModel model, int length) {
+    final GeneRecord record = model.record;
+    final List<StageBlock> chains =
+        model.stages
+            .where((AnatomyStage s) => s.kind == StageKind.maturePeptides)
+            .firstOrNull
+            ?.blocks ??
+        const <StageBlock>[];
+    final List<(int, int)?> ranges = matureRanges(record, length);
+    final int signal = record.signalPeptide?.translation.length ?? 0;
+    return List<ChainRegion>.unmodifiable(<ChainRegion>[
+      if (signal > 0 && signal <= length)
+        ChainRegion(
+          kind: ChainRegionKind.signalPeptide,
+          first: 0,
+          last: signal - 1,
+          name: record.signalPeptide?.product ?? 'signal peptide',
+        ),
+      for (int i = 0; i < ranges.length; i++)
+        if (ranges[i] case (final int first, final int last))
+          ChainRegion(
+            kind: ChainRegionKind.mature,
+            first: first - 1,
+            last: last - 1,
+            name:
+                (i < chains.length ? chains[i].label : null) ??
+                record.peptides[i].product ??
+                'mature chain',
+            ordinal: i < chains.length ? chains[i].roleIndex : i,
+          ),
+    ]);
+  }
+
+  /// Each of [record]'s mature chains as its first and last residue on the
+  /// precursor (1-based, inclusive), read off where its bases sit in the
+  /// coding sequence; null for one that does not lie on it.
+  static List<(int, int)?> matureRanges(GeneRecord record, int length) {
+    final Protein? protein = record.protein;
+    if (protein == null || record.peptides.isEmpty) {
+      return const <(int, int)?>[];
+    }
+    final List<int> coding = <int>[
+      for (final Segment s in protein.segments)
+        for (int p = s.start; p <= s.end; p++) p,
+    ];
+    if (record.strand == -1) {
+      coding.sort((int a, int b) => b.compareTo(a));
+    } else {
+      coding.sort();
+    }
+    final Map<int, int> residueOf = <int, int>{
+      for (int i = 0; i < coding.length; i++) coding[i]: i ~/ 3 + 1,
+    };
+    return <(int, int)?>[
+      for (final Peptide peptide in record.peptides)
+        () {
+          final List<int> residues = <int>[
+            for (final Segment s in peptide.segments)
+              for (final int p in <int>[s.start, s.end])
+                if (residueOf[p] case final int r) r,
+          ]..sort();
+          return residues.isNotEmpty &&
+                  residues.first >= 1 &&
+                  residues.last <= length
+              ? (residues.first, residues.last)
+              : null;
+        }(),
+    ];
   }
 
   /// Whether [model] has what [TranslationTimeline.of] translates: an mRNA
@@ -306,6 +467,37 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
 
   /// The signal peptide's length in residues, or 0 where there is none.
   final int signalPeptideLength;
+
+  /// The signal peptide and each mature chain, in order along the chain.
+  final List<ChainRegion> regions;
+
+  /// The region residue [r] (from 0) is in, or null between them. Where a
+  /// mature chain and the signal peptide both claim it, the mature chain.
+  ChainRegion? regionOf(int r) {
+    ChainRegion? found;
+    for (final ChainRegion region in regions) {
+      if (region.holds(r)) {
+        if (region.kind == ChainRegionKind.mature) {
+          return region;
+        }
+        found = region;
+      }
+    }
+    return found;
+  }
+
+  /// When, within a beat, the next codon's tRNA sets off towards where it
+  /// waits beside the A site, and when the one that has left E is out of
+  /// sight in the beat after.
+  static const double incomingStart = 0.6;
+  static const double outgoingEnd = 0.5;
+
+  /// How long signal recognition particle takes to reach the signal peptide,
+  /// and methionine aminopeptidase to arrive, cut and leave, in beats; and
+  /// how long after the first residue is out the aminopeptidase sets off.
+  static const double srpBeats = 1.5;
+  static const double metClipBeats = 2.4;
+  static const double metClipLead = 1.2;
 
   /// Where the stop codon begins in [mrna].
   int get stopCodonStart => cdsStart + 3 * protein.length;
@@ -374,6 +566,68 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
 
   @override
   TranslationState stateAt(double t) {
+    final TranslationState s = _stateAt(t);
+    final double srp = _span(t, srpArrival);
+    final double metClip = _span(t, metClipWindow);
+    if (srp == 0 && metClip == 0) {
+      return s;
+    }
+    return TranslationState(
+      phase: s.phase,
+      phaseProgress: s.phaseProgress,
+      codon: s.codon,
+      ribosome: s.ribosome,
+      smallSubunit: s.smallSubunit,
+      largeSubunit: s.largeSubunit,
+      residues: s.residues,
+      chainShift: s.chainShift,
+      e: s.e,
+      p: s.p,
+      a: s.a,
+      incoming: s.incoming,
+      outgoing: s.outgoing,
+      releaseFactor: s.releaseFactor,
+      srp: srp,
+      metClip: metClip,
+    );
+  }
+
+  /// How far [t] is through [window], 0 before it and 1 after; 0 with none.
+  static double _span(double t, (double, double)? window) {
+    if (window == null) {
+      return 0;
+    }
+    final (double from, double to) = window;
+    return to <= from
+        ? (t >= to ? 1 : 0)
+        : ((t - from) / (to - from)).clamp(0.0, 1.0);
+  }
+
+  /// The tRNA for [codon] on its way to where it waits, [u] of the way
+  /// through the beat before its own; null before it sets off, and for the
+  /// stop codon, which no tRNA reads.
+  TrnaSlot? _incoming(int codon, double u) =>
+      codon > protein.length || _before(u, incomingStart)
+      ? null
+      : TrnaSlot(
+          codon: codon,
+          charged: true,
+          presence: AnimationTimeline.slice(u, incomingStart, 1, eased: false),
+        );
+
+  /// The tRNA that read [codon], which left E in the beat before this one,
+  /// on its way out of sight; null once it is.
+  TrnaSlot? _outgoing(int codon, double u) =>
+      codon < 1 || !_before(u, outgoingEnd)
+      ? null
+      : TrnaSlot(
+          codon: codon,
+          charged: false,
+          presence:
+              1 - AnimationTimeline.slice(u, 0, outgoingEnd, eased: false),
+        );
+
+  TranslationState _stateAt(double t) {
     final (int beat, double u) = beatAt(t);
     if (beat < scanBeats) {
       final double scanned = (beat + u) / scanBeats;
@@ -400,6 +654,7 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
         residues: 1,
         chainShift: 0,
         p: const TrnaSlot(codon: 1, charged: true),
+        incoming: _incoming(2, u),
       );
     }
     if (beat < firstTerminationBeat) {
@@ -426,6 +681,7 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
           charged: true,
           presence: AnimationTimeline.slice(u, 0, decodingEnd),
         ),
+        outgoing: _outgoing(codon - 2, u),
       );
     }
     if (_before(u, bondEnd)) {
@@ -447,13 +703,12 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
         chainShift: AnimationTimeline.slice(u, bondStart, bondEnd),
         p: TrnaSlot(codon: codon - 1, charged: true),
         a: TrnaSlot(codon: codon, charged: true),
+        outgoing: _outgoing(codon - 2, u),
       );
     }
     if (_before(u, translocationEnd)) {
-      final double moved = AnimationTimeline.slice(
-        u,
-        bondEnd,
-        translocationEnd,
+      final double moved = glide(
+        AnimationTimeline.slice(u, bondEnd, translocationEnd, eased: false),
       );
       final bool crossed = u >= (bondEnd + translocationEnd) / 2;
       return TranslationState(
@@ -477,6 +732,7 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
             ? TrnaSlot(codon: codon, charged: true)
             : TrnaSlot(codon: codon - 1, charged: false),
         a: crossed ? null : TrnaSlot(codon: codon, charged: true),
+        incoming: _incoming(codon + 1, u),
       );
     }
     return TranslationState(
@@ -496,9 +752,11 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
       e: TrnaSlot(
         codon: codon - 1,
         charged: false,
-        presence: 1 - AnimationTimeline.slice(u, translocationEnd, 1),
+        presence:
+            1 - AnimationTimeline.slice(u, translocationEnd, 1, eased: false),
       ),
       p: TrnaSlot(codon: codon, charged: true),
+      incoming: _incoming(codon + 1, u),
     );
   }
 
@@ -518,6 +776,7 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
           residues: last,
           chainShift: 0,
           p: TrnaSlot(codon: last, charged: true),
+          outgoing: _outgoing(last - 1, u),
           releaseFactor: AnimationTimeline.slice(u, 0, 1),
         );
       case 1:
@@ -531,7 +790,7 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
           residues: last,
           // Cut free, the whole chain slides out: by the end even its newest
           // residue is past the tunnel's exit.
-          chainShift: tunnelCapacity * AnimationTimeline.slice(u, 0, 1),
+          chainShift: tunnelCapacity * glide(u),
           p: TrnaSlot(codon: last, charged: false),
           releaseFactor: 1,
         );
@@ -551,6 +810,23 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
         );
     }
   }
+
+  /// The ease of everything that slides past a row of its like: the mRNA
+  /// under the ribosome, the chain out of the tunnel. Its fastest is half
+  /// again its mean, where the cycle's own ease is three times it, so a row
+  /// of letters or of beads never moves half its own spacing in a frame.
+  static double glide(double x) => x * x * (3 - 2 * x);
+
+  /// The base that pairs with [base] across a codon and its anticodon. A
+  /// display conversion only: real anticodons wobble at their first base, and
+  /// this draws the exact complement.
+  static String anticodonBase(String base) => switch (base) {
+    'A' => 'U',
+    'T' || 'U' => 'A',
+    'G' => 'C',
+    'C' => 'G',
+    _ => 'N',
+  };
 
   /// Whether [u] has not yet reached [edge]. A mark's `t` is a beat start
   /// plus a slice edge divided by the beat count, and reading it back can land
@@ -576,6 +852,58 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
   late final (double, double)? srpWindow = signalPeptideLength == 0
       ? null
       : _window(_clears(signalPeptideLength - 1));
+
+  /// Signal recognition particle on its way to the signal peptide: from the
+  /// moment the window opens, for [srpBeats]. Null with no signal peptide.
+  late final (double, double)? srpArrival = switch (srpWindow) {
+    (final double opens, _) => (
+      opens,
+      math.min(1, opens + srpBeats / beats),
+    ),
+    null => null,
+  };
+
+  /// Methionine aminopeptidase at the first methionine: from [metClipLead]
+  /// beats after the first residue is out of the tunnel, for [metClipBeats].
+  /// Null where the methionine stays ([initiatorMetClipped]), and for a chain
+  /// whose first residue is never out before the subunits part.
+  late final (double, double)? metClipWindow = _metClipWindow();
+
+  (double, double)? _metClipWindow() {
+    final double? exit = firstExit;
+    if (!initiatorMetClipped || exit == null) {
+      return null;
+    }
+    final double from = exit + metClipLead / beats;
+    final double to = from + metClipBeats / beats;
+    return to <= 1 ? (from, to) : null;
+  }
+
+  /// How many residues have been made at [t], as a smooth number: what a
+  /// picture too far off to show the cycle draws. It rises by one over each
+  /// codon's beat, and the first residue arrives as the large subunit joins.
+  double madeAt(double t) {
+    final double at = t.clamp(0.0, 1.0) * beats;
+    return (at - scanBeats).clamp(0.0, protein.length.toDouble());
+  }
+
+  /// Where the ribosome is at [t], in mRNA coordinates, as a smooth number:
+  /// [TranslationState.ribosome] without its stop and go.
+  double alongAt(double t) {
+    final double at = t.clamp(0.0, 1.0) * beats;
+    if (at < scanBeats) {
+      return cdsStart * at / scanBeats;
+    }
+    return cdsStart + 3 * (madeAt(t) - 1).clamp(0.0, protein.length - 1.0);
+  }
+
+  /// The beat's start at which the A site reads [nmdThresholdCodon]: the
+  /// last codon where a stop would have the mRNA destroyed. Null with none.
+  late final double? nmdThresholdT = switch (nmdThresholdCodon) {
+    null => null,
+    final int codon when codon < 2 => beatStart(scanBeats),
+    final int codon => beatStart(beatOfCodon(codon)),
+  };
 
   /// When residue [r] leaves the tunnel.
   ///
@@ -643,17 +971,18 @@ final class TranslationTimeline extends AnimationTimeline<TranslationState> {
   /// chain only moves outwards, the ribosome only moves 3′), so a bisection
   /// finds the edge; 60 halvings take it below any beat of any protein.
   double? _firstT(bool Function(TranslationState state) holds) {
-    if (!holds(stateAt(1))) {
+    // The cycle's own state, without the events worked out from it here.
+    if (!holds(_stateAt(1))) {
       return null;
     }
-    if (holds(stateAt(0))) {
+    if (holds(_stateAt(0))) {
       return 0;
     }
     double low = 0;
     double high = 1;
     for (int i = 0; i < 60; i++) {
       final double middle = (low + high) / 2;
-      if (holds(stateAt(middle))) {
+      if (holds(_stateAt(middle))) {
         high = middle;
       } else {
         low = middle;

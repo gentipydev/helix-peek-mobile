@@ -2562,7 +2562,7 @@ class _AnatomyScreenState extends State<AnatomyScreen>
                                         bottom: AppSpacing.lg - AppSpacing.sm,
                                       ),
                                       child: TranslationPlayer(
-                                        translation: ribosome.timeline,
+                                        director: ribosome.director,
                                         controller: ribosome.controller,
                                         canvasKey: ribosome.canvasKey,
                                       ),

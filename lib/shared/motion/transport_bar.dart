@@ -25,6 +25,8 @@ class TransportBar extends StatefulWidget {
     required this.controller,
     this.speeds = defaultSpeeds,
     this.showPhase = true,
+    this.onStepBack,
+    this.onStepForward,
     super.key,
   });
 
@@ -36,6 +38,14 @@ class TransportBar extends StatefulWidget {
   /// Whether the phase on screen is named above the controls. Off for a page
   /// that names it already, and says each change itself.
   final bool showPhase;
+
+  /// What the step buttons do, for a page whose steps are not its phases: a
+  /// translation's phases are a quarter of a codon each, and its page steps
+  /// between its landmarks. Null, the default, steps to the phase before
+  /// ([TimelineController.stepToPreviousPhase]) and the phase after
+  /// ([TimelineController.stepToNextPhase]).
+  final VoidCallback? onStepBack;
+  final VoidCallback? onStepForward;
 
   static const List<double> defaultSpeeds = <double>[0.5, 1, 2, 4];
 
@@ -131,7 +141,7 @@ class _TransportBarState extends State<TransportBar> {
             IconButton(
               style: square,
               tooltip: 'Step back',
-              onPressed: c.stepToPreviousPhase,
+              onPressed: widget.onStepBack ?? c.stepToPreviousPhase,
               icon: const Icon(Icons.skip_previous_rounded),
             ),
             IconButton(
@@ -145,7 +155,7 @@ class _TransportBarState extends State<TransportBar> {
             IconButton(
               style: square,
               tooltip: 'Step forward',
-              onPressed: c.stepToNextPhase,
+              onPressed: widget.onStepForward ?? c.stepToNextPhase,
               icon: const Icon(Icons.skip_next_rounded),
             ),
             PopupMenuButton<double>(

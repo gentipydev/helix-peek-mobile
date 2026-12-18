@@ -12,6 +12,7 @@ import 'package:helixpeek/core/theme/app_theme.dart';
 import 'package:helixpeek/features/gene_lookup/data/models/gene_record_dto.dart';
 import 'package:helixpeek/features/gene_lookup/presentation/anatomy/anatomy_screen.dart';
 import 'package:helixpeek/shared/ribosome/director.dart';
+import 'package:helixpeek/shared/ribosome/translation_painter.dart';
 import 'package:helixpeek/shared/ribosome/translation_player.dart';
 import 'package:helixpeek/shared/ribosome/translation_timeline.dart';
 
@@ -24,8 +25,10 @@ import 'support/test_catalog.dart';
 // at both widths, for a short secreted protein and the catalog's longest:
 // scanning, decoding, the fast middle, the signal peptide leaving the tunnel
 // (the first residue, where the record has no signal peptide), the stop codon
-// and the chain's flight into the protein page. Without the variable it
-// still walks every moment and fails on anything thrown.
+// and the chain's flight into the protein page; then the picture turning, the
+// signal recognition particle bound, the first methionine clipped and a tRNA
+// tapped. Without the variable it still walks every moment and fails on
+// anything thrown.
 void main() {
   setUpAll(() async {
     await loadAppFonts();
@@ -113,14 +116,12 @@ void main() {
         }
 
         // The middle of the longest stretch the director hurries through.
-        final List<(double, double)> slow = TranslationDirector(timeline).slow;
         double fastMiddle = 0.5;
         double longest = 0;
-        for (int i = 1; i < slow.length; i++) {
-          final double gap = slow[i].$1 - slow[i - 1].$2;
-          if (gap > longest) {
-            longest = gap;
-            fastMiddle = (slow[i].$1 + slow[i - 1].$2) / 2;
+        for (final (double from, double to) in player.director.runs) {
+          if (to - from > longest) {
+            longest = to - from;
+            fastMiddle = (from + to) / 2;
           }
         }
         final double beat = 1 / timeline.beats;
@@ -135,6 +136,19 @@ void main() {
             timeline.firstTerminationBeat + 0.99,
           ),
         };
+        // And what the six do not show: the picture turning into the whole
+        // mRNA, signal recognition particle on its peptide, and methionine
+        // aminopeptidase at the first residue, where the record has them.
+        final TranslationDirector director = player.director;
+        moments['7-turning'] =
+            director.runs.last.$1 +
+            0.5 * TranslationDirector.turn / timeline.beats;
+        if (timeline.srpArrival case (_, final double bound)) {
+          moments['8-srp-bound'] = bound + 0.3 * beat;
+        }
+        if (timeline.metClipWindow case (final double from, final double to)) {
+          moments['9-methionine-clipped'] = from + (to - from) * 0.5;
+        }
         for (final MapEntry<String, double> moment in moments.entries) {
           player.controller.seek(moment.value);
           await tester.pump();
@@ -142,6 +156,28 @@ void main() {
           await tester.pump(const Duration(milliseconds: 600));
           await capture(moment.key);
         }
+
+        // A residue tapped: paused, marked and named where the sentence was.
+        player.controller.seek(
+          timeline.beatStart(timeline.beatOfCodon(3) + 0.3),
+        );
+        await tester.pump();
+        final Finder canvas = find.byKey(player.canvasKey);
+        final TranslationPainter painter =
+            tester.widget<CustomPaint>(canvas).painter! as TranslationPainter;
+        await tester.tapAt(
+          tester.getTopLeft(canvas) +
+              painter
+                  .marksAt(tester.getSize(canvas), player.controller.t)
+                  .firstWhere((TranslationMark m) => m.id == 'trna 3')
+                  .at,
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('ribosome-name')),
+          findsOneWidget,
+        );
+        await capture('10-named');
 
         // The stop codon read: the chain, a third of the way into its cells.
         player.controller.seek(1);

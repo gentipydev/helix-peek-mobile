@@ -206,6 +206,35 @@ void main() {
       },
     );
 
+    testWidgets('says each moment under its canvas, and a cell’s time', (
+      WidgetTester tester,
+    ) async {
+      await _playing(tester);
+      _controller(tester).pause();
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('ribosome-caption')),
+            )
+            .data,
+        'The small subunit scans the 5′ UTR, 59 bases, from the cap to the '
+        'start codon.',
+      );
+      expect(find.text('0 of 110 residues'), findsOneWidget);
+      expect(find.text('In a cell: 0.0 s of 19.5 s'), findsOneWidget);
+      // The step buttons go to the timeline's landmarks, the first of them
+      // the exon junction in the 5′ UTR.
+      await tester.tap(find.byTooltip('Step forward'));
+      await tester.pump();
+      final TranslationPlayer player = tester.widget<TranslationPlayer>(
+        find.byType(TranslationPlayer),
+      );
+      expect(_controller(tester).t, player.director.landmarks.first.$1);
+      expect(player.director.landmarks.first.$2, 'Exon junction');
+      await _stop(tester);
+    });
+
     testWidgets('lands its chain on the protein page at the stop codon', (
       WidgetTester tester,
     ) async {
