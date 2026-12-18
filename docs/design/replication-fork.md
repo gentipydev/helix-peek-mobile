@@ -478,10 +478,13 @@ flutter run --release -d <device> -t tool/replication_frames.dart --dart-define=
 flutter run --release -d <device> -t tool/replication_frames.dart --dart-define=TOUR=full
 ```
 
-No Android phone was at hand on 2026-12-18, and the emulator does not run on
-the Mac this was written on: the release build was measured on that Mac
-(Apple silicon, Impeller on Metal) instead, and a run on a mid-range Android
-phone is owed.
+No such run has been made of what ships. No Android phone was at hand on
+2026-12-18, and the emulator does not run on the Mac this was written on. A
+release build of the old drawing (`a7a600a`) was played on that Mac instead
+(Apple silicon, Impeller on Metal): of the full tour's 18,282 frames, 2 took
+over 16.7 ms, the worst 8.5 ms on the UI thread and 41.7 ms on the raster
+thread. The new drawing was not played that way, so that it holds 60 frames a
+second on a phone rests on the comparison above and is not yet measured.
 
 ### Shots
 
