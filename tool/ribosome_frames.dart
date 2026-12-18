@@ -10,7 +10,7 @@
 //       --dart-define-from-file=/tmp/ribosome_ins.json
 //
 // (`dystrophin` for the catalog's longest.) It opens the walk, turns to the
-// transcript, taps "Ribosome ›" and plays five seconds from each of:
+// transcript, opens "Ribosome ›" and plays five seconds from each of:
 // scanning, the first cycle, the middle of the coding sequence, the signal
 // peptide (or the first residue) leaving the tunnel, and the stop codon; then
 // reads the stop codon and lets the chain fly. It prints one line a stretch
@@ -24,15 +24,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show FramePhase, FrameTiming, PointerDeviceKind;
+import 'dart:ui' show FramePhase, FrameTiming;
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:helixpeek/core/catalog/protein_target.dart';
 import 'package:helixpeek/core/theme/app_theme.dart';
 import 'package:helixpeek/features/gene_lookup/data/models/gene_record_dto.dart';
 import 'package:helixpeek/features/gene_lookup/presentation/anatomy/anatomy_screen.dart';
+import 'package:helixpeek/shared/anatomy/stage_bar.dart';
 import 'package:helixpeek/shared/motion/timeline_controller.dart';
 import 'package:helixpeek/shared/ribosome/translation_player.dart';
 import 'package:helixpeek/shared/ribosome/translation_timeline.dart';
@@ -66,48 +66,6 @@ Element? _find(bool Function(Widget widget) wanted) {
   return found;
 }
 
-Rect _rectOf(Element element) {
-  final RenderBox box = element.renderObject! as RenderBox;
-  return box.localToGlobal(Offset.zero) & box.size;
-}
-
-int _pointer = 1;
-
-Future<void> _drag(Offset from, Offset by) async {
-  final int pointer = _pointer++;
-  final GestureBinding gestures = GestureBinding.instance;
-  gestures.handlePointerEvent(
-    PointerDownEvent(
-      pointer: pointer,
-      position: from,
-      kind: PointerDeviceKind.touch,
-    ),
-  );
-  const int steps = 8;
-  for (int i = 1; i <= steps; i++) {
-    await Future<void>.delayed(const Duration(milliseconds: 16));
-    gestures.handlePointerEvent(
-      PointerMoveEvent(
-        pointer: pointer,
-        position: from + by * (i / steps),
-        delta: by / steps.toDouble(),
-        kind: PointerDeviceKind.touch,
-        timeStamp: Duration(milliseconds: 16 * i),
-      ),
-    );
-  }
-  gestures.handlePointerEvent(
-    PointerUpEvent(
-      pointer: pointer,
-      position: from + by,
-      kind: PointerDeviceKind.touch,
-      timeStamp: const Duration(milliseconds: 16 * (steps + 1)),
-    ),
-  );
-}
-
-Future<void> _tap(Offset at) => _drag(at, Offset.zero);
-
 String _of(List<int> micros) {
   final List<int> sorted = List<int>.of(micros)..sort();
   String ms(int value) => (value / 1000).toStringAsFixed(2);
@@ -134,12 +92,17 @@ Future<void> _report(String gene, String stretch) async {
             const Duration(microseconds: 16667),
       )
       .length;
-  final int worst = frames
-      .map(
-        (FrameTiming f) =>
-            f.buildDuration.inMicroseconds + f.rasterDuration.inMicroseconds,
-      )
-      .reduce((int a, int b) => a > b ? a : b);
+  final List<int> totals = <int>[
+    for (final FrameTiming f in frames)
+      f.buildDuration.inMicroseconds + f.rasterDuration.inMicroseconds,
+  ];
+  final int worst = totals.reduce((int a, int b) => a > b ? a : b);
+  // Where in the stretch the worst frame came, in seconds from its first.
+  final int at = totals.indexOf(worst);
+  final double worstAt =
+      (frames[at].timestampInMicroseconds(FramePhase.vsyncStart) -
+          frames.first.timestampInMicroseconds(FramePhase.vsyncStart)) /
+      1e6;
   // The pace the display kept, from the frames' own times.
   final int span =
       frames.last.timestampInMicroseconds(FramePhase.rasterFinish) -
@@ -152,29 +115,39 @@ Future<void> _report(String gene, String stretch) async {
     '${_of(<int>[for (final FrameTiming f in frames) f.buildDuration.inMicroseconds])}; '
     'raster '
     '${_of(<int>[for (final FrameTiming f in frames) f.rasterDuration.inMicroseconds])}; '
-    'worst frame ${(worst / 1000).toStringAsFixed(2)} ms; '
+    'worst frame ${(worst / 1000).toStringAsFixed(2)} ms '
+    '${worstAt.toStringAsFixed(2)} s in; '
     '$slow over 16.7 ms',
   );
 }
 
 Future<void> _run(String gene) async {
   await Future<void>.delayed(const Duration(seconds: 3));
-  // To the transcript page, by the walk's own swipe.
-  final Rect screen = _rectOf(_find((Widget w) => w is AnatomyScreen)!);
-  await _drag(
-    Offset(screen.center.dx, screen.bottom - screen.height * 0.05),
-    Offset(-screen.width * 0.45, 0),
-  );
-  await Future<void>.delayed(const Duration(seconds: 3));
-  final Element? pill = _find(
-    (Widget w) => w.key == const ValueKey<String>('open-ribosome'),
-  );
-  if (pill == null) {
+  // To the transcript page, as a tap on its name in the stage bar turns to
+  // it, and "Ribosome ›" tapped, as its reach takes a tap: by the widgets'
+  // own callbacks, so that a desktop window's pointer and scale play no part.
+  final Element? bar = _find((Widget w) => w is StageBar);
+  if (bar == null) {
+    // ignore: avoid_print
+    print('RIBOSOME_FRAMES $gene: no stage bar');
+    exit(1);
+  }
+  (bar.widget as StageBar).onSelect(1);
+  // The page turns, and the strip offers the ribosome once it is at rest.
+  VoidCallback? open;
+  for (int i = 0; i < 40 && open == null; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    final Element? reach = _find(
+      (Widget w) => w.key == const ValueKey<String>('open-ribosome-reach'),
+    );
+    open = (reach?.widget as GestureDetector?)?.onTap;
+  }
+  if (open == null) {
     // ignore: avoid_print
     print('RIBOSOME_FRAMES $gene: the transcript page offers no ribosome');
     exit(1);
   }
-  await _tap(_rectOf(pill).center);
+  open();
   await Future<void>.delayed(const Duration(milliseconds: 500));
   final TranslationPlayer player =
       _find((Widget w) => w is TranslationPlayer)!.widget as TranslationPlayer;

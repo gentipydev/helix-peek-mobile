@@ -96,6 +96,13 @@ Git: commit the session's own changes locally. Never push, in any form.
   (`HelixModel`), promoted out of `lib/features/home/` for the lab's
   replication flow, and its painter (`DnaHelixPainter`), promoted for the
   zoom's DNA stop. The home screen's widget stays in home.
+- `lib/shared/ribosome/`: translation on the ribosome, the walk's
+  (`TranslationTimeline`, `TranslationDirector`, `CaptionGenerator`,
+  `TranslationPainter`), its player (`TranslationPlayer`) and the chain's
+  flight into the protein page (`TranslationFlightPainter`). Removed on
+  2026-11-13 and back on 2026-12-18 at the user's word, without the clip
+  export, which stays gone. The NMD threshold is `lib/core/biology/nmd.dart`.
+  See "The ribosome" below and `docs/design/ribosome-cutaway.md`.
 - `lib/shared/folding/`: a chain folding, promoted out of the lab for the
   walk's fold page, which the lab no longer has. `FoldTimeline` tells it in
   four steps (hydrophobic collapse, helices coil, strands pair, bridges snap
@@ -119,9 +126,14 @@ Git: commit the session's own changes locally. Never push, in any form.
   fold cannot be bound to, opens on the model.
 - `lib/features/gene_lookup/`: **the walk**. It has `data/`, `domain/` and
   `presentation/` (`anatomy/`, `clinvar/`, `constraint/`, `inspector/`,
-  `structure/`, `cubit/`, `screens/`). The ribosome that once played over
-  the mRNA page ("Ribosome ›") and its clip export were removed at the
-  user's word on 2026-11-13; the swipe plays the walk's own translation.
+  `structure/`, `cubit/`, `screens/`). The mRNA page, untouched, offers
+  "Ribosome ›" in its header: the translation plays over the page on the
+  shared player, under the walk's header, and at the stop codon the chain
+  flies into the protein page, which the walk turns to under it
+  (`anatomy/walk_ribosome.dart`). While it is up, the stage bar stands
+  down, its band given to the player's controls: no swipe turns a page
+  until the chain has landed, and Back puts it away onto the transcript.
+  Without it the swipe plays the walk's own translation, as it always has.
   The gene page, with nothing picked, offers "Zoom ›" in its header for
   a protein whose `locus` track is ready, and never in a ClinVar landing:
   it opens the zoom over the walk (see "Zoom" below), which comes back to
@@ -167,10 +179,11 @@ There was a lab (`lib/features/lab/`, behind `LAB_ENABLED`) where flows were
 tried before they earned a place; replication, the zoom, the fold animation
 and the walk's ribosome came out of it. It was deleted on 2026-10-09 with
 every flow still in it. Links from then (`/lab/replication`, `/lab/zoom`)
-still redirect; `/lab` itself is not a page. The ribosome was removed on
-2026-11-13 at the user's word, and stays removed. Replication went the same
-day and came back on 2026-12-16, at the user's word again, as it stood in
-the commit before its removal (`258d410^`).
+still redirect; `/lab` itself is not a page. The ribosome and replication
+were removed on 2026-11-13 at the user's word; replication came back on
+2026-12-16 and the ribosome on 2026-12-18, at the user's word again, each
+as it stood before its removal and then improved. The clip export
+(`7e4d014`) stays removed.
 
 `test/architecture_test.dart` holds that layering to the import lines:
 `core/` and `shared/` import no feature, and no feature imports another's
@@ -194,6 +207,47 @@ convention at full strength, is the reference both are measured from.
 walk's tests still set the walk inside it. Small print is
 `theme.caption` (`core/theme/app_typography.dart`), never a bare `bodySmall`,
 which is Material's in the bright ink.
+
+## The ribosome (`lib/shared/ribosome/`)
+
+The record's translation, from the cap to the stop codon, over the walk's
+mRNA page. `TranslationTimeline` is the cycle as a pure function of `t`
+(a beat a codon: decoding, peptide bond, translocation, exit), read off the
+walk's own mRNA page, and what it computes from the record: the signal
+peptide and mature chains as `ChainRegion`s, when the whole signal peptide
+is out (signal recognition particle comes then), each exon junction complex
+the ribosome knocks off, whether the first methionine is clipped (residue 2
+small) and the last decay codon (`nmdThresholdCodon`, a landmark).
+`TranslationDirector` paces it in seconds, not in shares of a fixed playing
+time, so every protein plays in about two minutes at 1× (dystrophin's took
+74 before): a slow beat is 2.4 s or as long as its sentence takes to read
+(`readSeconds`), and what lies between the moments worth watching is
+hurried through in a few seconds (`runSeconds`), drawn from further off
+(`detailAt` 0): the whole mRNA, the ribosome running along it and the chain
+as rows of beads that fill, one sentence for the stretch, the counts
+stepped so they change at most eight times a second. A long 5′ UTR is
+scanned that way too. The cutaway is never played faster than a cycle can
+be followed; the speeds stop at 2×. `narration` is what is said, stretch by
+stretch, and `landmarks` are the scrubber's ticks and where the step
+buttons go. Under reduced motion the controller plays `director.show`,
+whose phases are one still a sentence.
+
+Everything is drawn flat, as the walk's squares and replication's rings
+are (`TranslationInks.sideOf`, `edgeOf`): subunits, tRNAs (an L, the
+anticodon written 3′ to 5′ over its codon, a tick per hydrogen bond), eRF1,
+SRP, EJCs and MetAP, each its own shape, every colour the theme's. A tRNA
+comes in from the 3′ side and waits by the A site, and leaves past E out of
+the canvas. Regions are sleeves behind the beads in the tints the protein
+and chains pages name them in, with a chip each; the beads keep their
+chemistry's colours. Under the canvas: `CaptionGenerator`'s sentence, the
+residues made and a cell's time (`In a cell: 10.4 s of 19.5 s`). A tap on
+a residue, a tRNA or a codon pauses and names it there; a tap elsewhere
+plays on. `translation_smoothness_test` walks every catalog protein at 60
+frames a second at 1× and 2× and fails on anything that appears or vanishes
+in place, jumps, blinks or strobes, and on a count that runs.
+`RIBOSOME_DESIGN_SHOTS=<dir> flutter test test/ribosome_design_render_check.dart`
+writes the walk's shots; `tool/ribosome_frames.dart` measures frame times in
+a release build (`docs/design/ribosome-cutaway.md`).
 
 ## Replication (`lib/features/replication/`)
 
@@ -253,8 +307,9 @@ written out in `replication_rings.dart`, as it was before the removal.
 A label's line must land on what it names (`replication_targets_test`, both
 tours).
 Its player is the shared `TransportBar` (`lib/shared/motion/`), which came
-back with it and which nothing else uses; it and the scrubber are used at
-their defaults.
+back with it; it and the scrubber are used at their defaults. The ribosome
+uses it too, with its own step callbacks (`onStepBack`, `onStepForward`,
+null by default: a phase each way, which a test pins) and speeds.
 `REPLICATION_DESIGN_SHOTS=<dir> flutter test test/replication_design_render_check.dart`
 writes both tours at 390 and 320 px;
 `REPLICATION_FRAME_TIMES=1 flutter test test/replication_frame_time_check.dart`
