@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -10,8 +9,221 @@ import 'replication_camera.dart';
 import 'replication_geometry.dart';
 import 'replication_inks.dart';
 import 'replication_molecules.dart';
+import 'replication_proteins.dart';
 import 'replication_rings.dart';
 import 'replication_staging.dart';
+import 'replication_topo.dart';
+
+/// How the scene lies on a canvas at one moment: the camera, the window on
+/// the DNA it leaves, and everything staged in it. The painter draws from
+/// it, and a tap is read against it.
+class SceneLayout {
+  SceneLayout._(
+    this.moment,
+    this.size,
+    this.camera,
+    this.scale,
+    this.crop,
+    this.g,
+    this.stage,
+    this.lower,
+  );
+
+  /// The layout of [moment] on a canvas of [size]. [blend] is how far the
+  /// camera is between the whole fork (0) and the guided close-ups (1).
+  factory SceneLayout.at(
+    ReplicationMoment moment,
+    Size size, {
+    double blend = 1,
+    bool showLabels = true,
+    bool reducedMotion = false,
+  }) {
+    final ReplicationCamera camera = ReplicationCamera.at(
+      moment,
+      blend: blend,
+      reducedMotion: reducedMotion,
+    );
+    final double scale = math.min(size.width / 360, size.height / 600);
+    // Let a close-up fill tall phones too. Extend the DNA beyond the viewport
+    // instead of showing the ends of the overview's drawing inside the zoom.
+    final Rect viewport = Rect.fromCenter(
+      center: const Offset(180, 300),
+      width: size.width / scale,
+      height: size.height / scale,
+    );
+    final Rect crop = Rect.lerp(
+      const Rect.fromLTWH(0, 27, 360, 523),
+      viewport,
+      ((camera.zoom - 1).abs() / 0.4).clamp(0.0, 1.0),
+    )!;
+    final ReplicationGeometry g = ReplicationGeometry(
+      moment.frame,
+      top: camera.centre.dy + (crop.top - 300) / camera.zoom,
+      bottom: camera.centre.dy + (crop.bottom - 300) / camera.zoom,
+    );
+    // Below the origin the lower fork is the upper one turned about it:
+    // stage for both halves, draw the upper half, and draw it again turned.
+    final double originY = g.yOf(GenomeReplication.origin);
+    final bool lower = originY < g.bottom + 30;
+    return SceneLayout._(
+      moment,
+      size,
+      camera,
+      scale,
+      crop,
+      g,
+      ReplicationStaging(
+        moment,
+        lower
+            ? ReplicationGeometry.like(
+                g,
+                top: math.min(g.top, originY * 2 - g.bottom),
+                bottom: math.max(g.bottom, originY * 2 - g.top),
+              )
+            : g,
+        camera,
+        showLabels: showLabels,
+        reducedMotion: reducedMotion,
+      ),
+      lower,
+    );
+  }
+
+  final ReplicationMoment moment;
+  final Size size;
+  final ReplicationCamera camera;
+
+  /// Canvas pixels to a design unit, before the camera.
+  final double scale;
+
+  /// The window on the scene, in design units.
+  final Rect crop;
+
+  /// The upper fork's half, as far as the window shows it.
+  final ReplicationGeometry g;
+  final ReplicationStaging stage;
+
+  /// Whether the lower fork is in the window too.
+  final bool lower;
+
+  double get originY => g.yOf(GenomeReplication.origin);
+
+  /// Where the design's corner lies on the canvas.
+  Offset get corner => Offset(
+    (size.width - 360 * scale) / 2,
+    (size.height - 600 * scale) / 2,
+  );
+
+  /// A point of the scene on the canvas.
+  Offset onCanvas(Offset scene) => corner + camera.project(scene) * scale;
+
+  /// Every protein in the window, as the upright box its body fills on the
+  /// canvas, in the order drawn. The lower fork's are the upper one's turned
+  /// about the origin.
+  List<ProteinHit> get proteins {
+    final double originY = this.originY;
+    final double reach = camera.zoom * scale;
+    final Rect window = Rect.fromPoints(
+      corner + crop.topLeft * scale,
+      corner + crop.bottomRight * scale,
+    );
+    final List<ProteinHit> hits = <ProteinHit>[];
+    void add(StagedItem item, ProteinKind kind, Offset half, bool turned) {
+      if (item.opacity < 0.5) return;
+      final Offset centre = onCanvas(
+        turned
+            ? Offset(360 - item.centre.dx, originY * 2 - item.centre.dy)
+            : item.centre,
+      );
+      if (!window.contains(centre)) return;
+      hits.add(
+        ProteinHit(
+          kind,
+          item.key,
+          Rect.fromCenter(
+            center: centre,
+            width: half.dx * 2 * reach,
+            height: half.dy * 2 * reach,
+          ),
+        ),
+      );
+    }
+
+    for (final bool turned in <bool>[if (lower) true, false]) {
+      for (final StagedItem item in <StagedItem>[
+        if (!turned) ...stage.shared,
+        ...stage.rings,
+        ...stage.items,
+      ]) {
+        switch (item) {
+          case StagedMolecule():
+            add(item, item.protein, item.half, turned);
+          case StagedRing():
+            add(item, item.protein, ringHalf(item.kind), turned);
+          case StagedTopo():
+            add(
+              item,
+              ProteinKind.topoisomerase,
+              Offset(
+                TopoisomeraseShape.size.width / 2,
+                TopoisomeraseShape.size.height / 2,
+              ),
+              turned,
+            );
+          case StagedDuplexEnd():
+          case StagedTrace():
+          case StagedBand():
+            break;
+        }
+      }
+    }
+    return hits;
+  }
+
+  /// A ring's outer half-width, and its half-height as seen at its tilt.
+  static Offset ringHalf(RingKind kind) => switch (kind) {
+    RingKind.pcna => const Offset(27, 16.3),
+    RingKind.mcmN => const Offset(30, 17),
+    RingKind.mcmC => const Offset(33, 19.2),
+    RingKind.orc || RingKind.cdc6 => const Offset(28, 17.8),
+    RingKind.rfc => const Offset(18.5, 11.8),
+  };
+
+  /// The protein a tap at [position] lands on: the one whose middle is
+  /// nearest, among those whose body, or a finger's width round a small
+  /// one, holds the tap.
+  ProteinHit? proteinAt(Offset position) {
+    ProteinHit? best;
+    double nearest = double.infinity;
+    for (final ProteinHit hit in proteins) {
+      final Rect body = hit.bounds;
+      final double w = math.max(body.width / 2, minimumReach);
+      final double h = math.max(body.height / 2, minimumReach);
+      final double x = (position.dx - body.center.dx) / w;
+      final double y = (position.dy - body.center.dy) / h;
+      final double from = x * x + y * y;
+      if (from <= 1 && from <= nearest) {
+        nearest = from;
+        best = hit;
+      }
+    }
+    return best;
+  }
+
+  /// Half the smallest box a tap is read against, in logical pixels.
+  static const double minimumReach = 22;
+}
+
+/// A protein on the canvas: which it is, and the box its body fills.
+@immutable
+class ProteinHit {
+  const ProteinHit(this.protein, this.key, this.bounds);
+  final ProteinKind protein;
+
+  /// Its staging key: the same protein from frame to frame.
+  final String key;
+  final Rect bounds;
+}
 
 class ReplicationScene extends CustomPainter {
   ReplicationScene({
@@ -52,52 +264,45 @@ class ReplicationScene extends CustomPainter {
     ..style = PaintingStyle.stroke;
   final Paint _fill = Paint();
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.isEmpty) return;
+  // The layout last made: a frame painted twice, and a tap on a paused
+  // frame, stage nothing again.
+  SceneLayout? _layout;
+  double _layoutBlend = 1;
+
+  /// The scene's layout at this instant on a canvas of [size].
+  SceneLayout layoutFor(Size size) {
     final ReplicationMoment moment = timeline.stateAt(at());
-    final ReplicationFrame frame = moment.frame;
-    final ReplicationCamera camera = ReplicationCamera.at(
+    final double blend = followBlend?.call() ?? (followCamera ? 1 : 0);
+    final SceneLayout? last = _layout;
+    if (last != null &&
+        last.moment == moment &&
+        last.size == size &&
+        _layoutBlend == blend) {
+      return last;
+    }
+    _layoutBlend = blend;
+    return _layout = SceneLayout.at(
       moment,
-      blend: followBlend?.call() ?? (followCamera ? 1 : 0),
-      reducedMotion: reducedMotion,
-    );
-    final double scale = math.min(size.width / 360, size.height / 600);
-    // Let a close-up fill tall phones too. Extend the DNA beyond the viewport
-    // instead of showing the ends of the overview's drawing inside the zoom.
-    final Rect viewport = Rect.fromCenter(
-      center: const Offset(180, 300),
-      width: size.width / scale,
-      height: size.height / scale,
-    );
-    final Rect crop = Rect.lerp(
-      const Rect.fromLTWH(0, 27, 360, 523),
-      viewport,
-      ((camera.zoom - 1).abs() / 0.4).clamp(0.0, 1.0),
-    )!;
-    final ReplicationGeometry g = ReplicationGeometry(
-      frame,
-      top: camera.centre.dy + (crop.top - 300) / camera.zoom,
-      bottom: camera.centre.dy + (crop.bottom - 300) / camera.zoom,
-    );
-    // Below the origin the lower fork is the upper one turned about it:
-    // stage for both halves, draw the upper half, and draw it again turned.
-    final double originY = g.yOf(GenomeReplication.origin);
-    final bool lower = originY < g.bottom + 30;
-    final ReplicationStaging stage = ReplicationStaging(
-      moment,
-      lower
-          ? ReplicationGeometry(
-              frame,
-              top: math.min(g.top, originY * 2 - g.bottom),
-              bottom: math.max(g.bottom, originY * 2 - g.top),
-            )
-          : g,
-      camera,
+      size,
+      blend: blend,
       showLabels: showLabels,
       reducedMotion: reducedMotion,
     );
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final SceneLayout layout = layoutFor(size);
+    final ReplicationCamera camera = layout.camera;
+    final ReplicationGeometry g = layout.g;
+    final ReplicationStaging stage = layout.stage;
+    final double scale = layout.scale;
+    final double originY = layout.originY;
     _zoom = camera.zoom;
+    // Letters come with the close-ups: only where one is large enough on
+    // this canvas to be read.
+    _lettered = lettering(camera.zoom, scale);
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     canvas.translate(
@@ -107,14 +312,14 @@ class ReplicationScene extends CustomPainter {
     canvas.scale(scale);
 
     canvas.save();
-    canvas.clipRect(crop);
+    canvas.clipRect(layout.crop);
     canvas.translate(180, 300);
     canvas.scale(camera.zoom);
     canvas.translate(-camera.centre.dx, -camera.centre.dy);
     for (final StagedItem item in stage.shared) {
       if (item is StagedBand) _band(canvas, item);
     }
-    if (lower) {
+    if (layout.lower) {
       canvas.save();
       canvas.translate(180, originY);
       canvas.rotate(math.pi);
@@ -122,8 +327,8 @@ class ReplicationScene extends CustomPainter {
       _turned = true;
       _half(
         canvas,
-        ReplicationGeometry(
-          frame,
+        ReplicationGeometry.like(
+          g,
           top: originY * 2 - g.bottom,
           bottom: originY * 2 - g.top,
         ),
@@ -148,15 +353,58 @@ class ReplicationScene extends CustomPainter {
       _label(canvas, label);
     }
     canvas.restore();
+    // Across a cut the whole scene, words and all, dissolves to the ground
+    // and back.
+    final double shown = layout.moment.shown;
+    if (shown < 1) {
+      canvas.drawRect(
+        Offset.zero & size,
+        _fill..color = inks.ground.withValues(alpha: 1 - shown),
+      );
+    }
+  }
+
+  /// The height, in logical pixels, a base's letter must have to be drawn
+  /// in full; half a pixel under it there is none.
+  static const double readableLetter = 7;
+
+  /// How fully the bases are lettered, 0 to 1, where the camera magnifies
+  /// [zoom] times on a canvas of [scale] pixels to a design unit: in full
+  /// where a letter is at least [readableLetter] high, and not at all half
+  /// a pixel under that.
+  static double lettering(double zoom, double scale) =>
+      ReplicationGeometry.ease(
+        (_glyph * zoom * scale - readableLetter) * 2 + 1,
+      );
+
+  /// The letters of the pair at [index] on one template: the template's
+  /// base and the new strand's. The leading template is the sequence as
+  /// written and the lagging one its complement, and each new strand is the
+  /// complement of its template; where the new base is RNA its T is a U.
+  static ({String template, String partner}) basesAt(
+    int index, {
+    required bool leading,
+    bool rna = false,
+  }) {
+    final String written = GenomeReplication.templateAt(index);
+    final String paired = GenomeReplication.complement(written);
+    final String template = leading ? written : paired;
+    return (
+      template: template,
+      partner: GenomeReplication.complement(template, rna: rna),
+    );
   }
 
   /// Whether this pass draws the lower fork, turned about the origin. Its
-  /// rings are still seen a little from above, and its lit proteins keep
-  /// their light from the top left.
+  /// rings are still seen a little from above, and its other proteins' walls
+  /// still hang down the screen.
   bool _turned = false;
 
   /// The camera's zoom while a frame is painted.
   double _zoom = 1;
+
+  /// How fully the bases are lettered while a frame is painted, 0 to 1.
+  double _lettered = 0;
 
   /// One fork's half of the scene. Rings go round the DNA: their far halves
   /// first, their near halves over it and over the enzymes they carry. The
@@ -174,6 +422,21 @@ class ReplicationScene extends CustomPainter {
       ...stage.rings,
     ];
     _rings(canvas, rings, near: false);
+    // An enzyme the DNA runs through has its floor behind the DNA, as a
+    // ring has its far half.
+    for (final StagedItem item in stage.items) {
+      if (item is StagedMolecule && item.shape.grooved) {
+        molecules.drawFloor(
+          canvas,
+          item.shape,
+          item.centre,
+          _tinted(inks[item.ink], item.tint),
+          angle: item.angle,
+          scale: item.scale,
+          opacity: item.opacity,
+        );
+      }
+    }
     _parent(canvas, g);
     _daughter(canvas, g, leading: true);
     _daughter(canvas, g, leading: false);
@@ -188,20 +451,9 @@ class ReplicationScene extends CustomPainter {
     }
   }
 
-  /// Draws [paint] with the canvas turned back upright about [at] in the
-  /// lower fork's pass, so a lit shape keeps its light from the top left.
-  void _upright(Canvas canvas, Offset at, void Function() paint) {
-    if (!_turned) {
-      paint();
-      return;
-    }
-    canvas.save();
-    canvas.translate(at.dx, at.dy);
-    canvas.rotate(math.pi);
-    canvas.translate(-at.dx, -at.dy);
-    paint();
-    canvas.restore();
-  }
+  static Color _tinted(Color color, double tint) => tint == 0
+      ? color
+      : Color.lerp(color, tint > 0 ? Colors.white : Colors.black, tint.abs())!;
 
   /// The origin's A/T-rich stretch, softly lit behind the duplex.
   void _band(Canvas canvas, StagedBand band) {
@@ -285,12 +537,15 @@ class ReplicationScene extends CustomPainter {
     for (double i = (fork / 5).ceil() * 5; i <= top; i += 5) {
       // Base pairs at the cut part as the gate opens.
       final double near = (i - g.frame.topoIndex).abs();
+      final String base = GenomeReplication.templateAt(i.round());
       _rung(
         canvas,
         g.template(i, leading: true),
         g.template(i, leading: false),
         inks.parental,
         inks.parental,
+        aLetter: base,
+        bLetter: GenomeReplication.complement(base),
         bonds: GenomeReplication.hydrogenBonds(i.round()),
         opacity: 1 - cut * (1 - ReplicationGeometry.ease((near - 2) / 2)),
         // The helicase breaks each pair's bonds as the fork reaches it.
@@ -353,34 +608,55 @@ class ReplicationScene extends CustomPainter {
       _backbonePath(canvas, _trace(low, high, newStrand), inks.rna);
     }
 
+    // The way this strand grows on the canvas: a base on its way in comes
+    // from ahead of the end it joins.
+    final Offset ahead = Offset(0, leading ? -1 : 1);
     for (int i = (first / 5).floor() * 5; i < fork; i += 5) {
       final double index = i.toDouble();
       final Offset template = g.template(index, leading: leading);
       final double grown = g.presence(index, leading: leading);
-      if (grown <= 0) {
+      final ({String template, String partner}) bases = basesAt(
+        i,
+        leading: leading,
+      );
+      final String templateBase = bases.template;
+      // A base on its way in is drawn only where bases are lettered.
+      final double arriving = _lettered > 0
+          ? g.arrival(index, leading: leading)
+          : 1;
+      if (grown <= 0 && (_lettered <= 0 || arriving <= 0)) {
         // A bare template base reaches towards its future partner. Near the
         // fork it still spans the parental pair's half, and shortens away
         // from it smoothly to the stub a new pair starts from.
         final double reach =
-            _stub +
-            (12 - _bondGap - _stub) *
+            _stubNow +
+            (12 - _bondGap - _stubNow) *
                 (1 - ReplicationGeometry.ease((fork - index) / 4));
-        _rod(
+        final Offset direction = Offset(leading ? 1 : -1, 0);
+        _rod(canvas, template, template + direction * reach, inks.parental);
+        _letter(
           canvas,
-          template,
-          template + Offset(leading ? reach : -reach, 0),
+          template + direction * _tileAt,
+          templateBase,
           inks.parental,
+          _lettered,
         );
         _sphere(canvas, template, 2, inks.parental);
       } else {
+        final double rna = g.rna(index, leading: leading);
         _rung(
           canvas,
           template,
           g.daughter(index, leading: leading),
           inks.parental,
-          Color.lerp(inks.newDna, inks.rna, g.rna(index, leading: leading))!,
+          Color.lerp(inks.newDna, inks.rna, rna)!,
+          aLetter: templateBase,
+          bLetter: bases.partner,
+          bRna: rna,
           bonds: GenomeReplication.hydrogenBonds(i),
           grown: grown,
+          arrival: arriving,
+          ahead: ahead,
         );
       }
     }
@@ -401,6 +677,12 @@ class ReplicationScene extends CustomPainter {
   /// and its bonds form as it docks. [bonded] breaks them, as the helicase
   /// does at the fork. At the origin ([bondsShown]) the gap widens, so the
   /// bonds are drawn larger and are easy to count.
+  ///
+  /// Where bases are lettered ([_lettered]), each wears its letter on a
+  /// tile of its colour, [aLetter] and [bLetter], an RNA base's T written U
+  /// ([bRna]); and the new base is seen before it pairs: whole, on its way
+  /// in from ahead of the strand's end ([arrival] from 0 to 1, along
+  /// [ahead]), fading in as it comes, and docked as [grown] leaves 0.
   void _rung(
     Canvas canvas,
     Offset a,
@@ -408,7 +690,12 @@ class ReplicationScene extends CustomPainter {
     Color aColor,
     Color bColor, {
     required int bonds,
+    String? aLetter,
+    String? bLetter,
+    double bRna = 0,
     double grown = 1,
+    double arrival = 1,
+    Offset ahead = Offset.zero,
     double opacity = 1,
     double bonded = 1,
     double bondsShown = 0,
@@ -421,16 +708,51 @@ class ReplicationScene extends CustomPainter {
     final Offset direction = (b - a) / distance;
     final double gap = _bondGap + _originGap * bondsShown;
     final double half = math.max(0, distance / 2 - gap);
-    final double stub = math.min(_stub, half);
-    _rod(
-      canvas,
-      a,
-      a + direction * (stub + (half - stub) * grown),
-      aColor,
-      opacity: shown,
-    );
+    final double stub = math.min(_stubNow, half);
+    // A tile needs its base's whole length: a rung seen nearly end-on has
+    // no room for one.
+    final double room =
+        _lettered * ReplicationGeometry.ease((half - _tileAt - 2.4) / 1.2);
+    final double reach = stub + (half - stub) * grown;
+    _rod(canvas, a, a + direction * reach, aColor, opacity: shown);
+    if (aLetter != null) {
+      _letter(
+        canvas,
+        a + direction * _tileAt,
+        aLetter,
+        aColor,
+        shown *
+            _lettered *
+            ReplicationGeometry.ease((reach - _tileAt - 2.4) / 1.2),
+      );
+    }
+    if (grown > 0 || (arrival > 0 && room > 0)) {
+      // On its way in the base is whole and off its place; without letters
+      // it only grows from its backbone, as it always did.
+      final double coming = (1 - arrival) * room;
+      final Offset from = b + (direction * 24 + ahead * 14) * coming;
+      final double faded =
+          1 - room + room * ReplicationGeometry.ease(arrival / 0.35);
+      final double length = half * (grown + (1 - grown) * room);
+      _rod(
+        canvas,
+        from,
+        from - direction * length,
+        bColor,
+        opacity: shown * faded,
+      );
+      if (bLetter != null && room > 0) {
+        final Offset at = from - direction * _tileAt;
+        final double there = shown * room * faded;
+        if (bLetter == 'T' && bRna > 0) {
+          _letter(canvas, at, 'T', bColor, there * (1 - bRna));
+          _letter(canvas, at, 'U', bColor, there * bRna, tile: bRna >= 1);
+        } else {
+          _letter(canvas, at, bLetter, bColor, there);
+        }
+      }
+    }
     if (grown > 0) {
-      _rod(canvas, b, b - direction * half * grown, bColor, opacity: shown);
       // The bonds form as the new base docks. Too small to read in the
       // whole fork, they come with the close-ups; at the origin they always
       // show.
@@ -461,6 +783,94 @@ class ReplicationScene extends CustomPainter {
   /// A new pair's template base before its partner arrives.
   static const double _stub = 7;
 
+  /// The same, long enough to carry its letter where bases are lettered.
+  double get _stubNow => _stub + 2.2 * _lettered;
+
+  /// A lettered base's tile: its side, how far its middle is from its
+  /// backbone, and its letter's height, in scene units.
+  static const double _tile = 5.6;
+  static const double _tileAt = 5.8;
+  static const double _glyph = 4.4;
+
+  /// The four DNA letters and RNA's U, each a few strokes in a box
+  /// [_glyph] high about its middle: drawn as paths, so a letter is as
+  /// sharp at every zoom and costs no text layout.
+  static final Map<String, Path> _letters = <String, Path>{
+    'A': Path()
+      ..moveTo(-0.36, 0.5)
+      ..lineTo(0, -0.5)
+      ..lineTo(0.36, 0.5)
+      ..moveTo(-0.21, 0.16)
+      ..lineTo(0.21, 0.16),
+    'T': Path()
+      ..moveTo(-0.36, -0.5)
+      ..lineTo(0.36, -0.5)
+      ..moveTo(0, -0.5)
+      ..lineTo(0, 0.5),
+    'U': Path()
+      ..moveTo(-0.33, -0.5)
+      ..lineTo(-0.33, 0.17)
+      ..arcToPoint(
+        const Offset(0.33, 0.17),
+        radius: const Radius.circular(0.33),
+        clockwise: false,
+      )
+      ..lineTo(0.33, -0.5),
+    'C': Path()
+      ..addArc(
+        const Rect.fromLTRB(-0.36, -0.5, 0.4, 0.5),
+        -math.pi / 4,
+        -math.pi * 1.5,
+      ),
+    'G': Path()
+      ..addArc(
+        const Rect.fromLTRB(-0.38, -0.5, 0.38, 0.5),
+        -math.pi / 4,
+        -math.pi * 1.75,
+      )
+      ..lineTo(0.06, 0),
+  }.map(
+    (String letter, Path unit) => MapEntry<String, Path>(
+      letter,
+      unit.transform(
+        (Matrix4.identity()..scaleByDouble(_glyph, _glyph, 1, 1)).storage,
+      ),
+    ),
+  );
+
+  /// A base's [letter] on a tile of its strand's [color] about [at], the
+  /// letter in the ground's colour and upright in the lower fork's turned
+  /// pass too. [tile] is off for a letter drawn over another's tile.
+  void _letter(
+    Canvas canvas,
+    Offset at,
+    String letter,
+    Color color,
+    double opacity, {
+    bool tile = true,
+  }) {
+    if (opacity <= 0) return;
+    canvas.save();
+    canvas.translate(at.dx, at.dy);
+    if (_turned) canvas.rotate(math.pi);
+    if (tile) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset.zero, width: _tile, height: _tile),
+          const Radius.circular(1.3),
+        ),
+        _fill..color = color.withValues(alpha: opacity),
+      );
+    }
+    canvas.drawPath(
+      _letters[letter]!,
+      _line
+        ..strokeWidth = 0.78
+        ..color = inks.ground.withValues(alpha: opacity),
+    );
+    canvas.restore();
+  }
+
   /// The hydrogen bonds across a pair's gap: [count] thin lines from one
   /// base to the other, side by side about [middle], as long as the gap
   /// ([halfGap] either side), so a widening gap lengthens them smoothly.
@@ -490,36 +900,25 @@ class ReplicationScene extends CustomPainter {
         case StagedMolecule():
           molecules.draw(
             canvas,
+            item.shape,
             item.centre,
-            item.size,
-            inks[item.ink],
-            seed: item.seed,
-            channel: item.channel,
-            angle: item.angle + (_turned ? math.pi : 0),
+            _tinted(inks[item.ink], item.tint),
+            angle: item.angle,
+            scale: item.scale,
             opacity: item.opacity,
-          );
-        case StagedGlow():
-          _activeSite(
-            canvas,
-            item.centre,
-            item.pulse,
-            inks[item.ink],
-            item.opacity,
+            turned: _turned,
           );
         case StagedTopo():
-          _upright(
+          molecules.topo.draw(
             canvas,
             item.centre,
-            () => molecules.topo.draw(
-              canvas,
-              item.centre,
-              upper: Color.lerp(inks.topoisomerase, Colors.white, 0.12)!,
-              lower: Color.lerp(inks.topoisomerase, Colors.black, 0.1)!,
-              site: inks.activeSite,
-              gate: item.gate,
-              sites: item.sites,
-              opacity: item.opacity,
-            ),
+            upper: Color.lerp(inks.topoisomerase, Colors.white, 0.12)!,
+            lower: Color.lerp(inks.topoisomerase, Colors.black, 0.1)!,
+            site: inks.activeSite,
+            gate: item.gate,
+            sites: item.sites,
+            opacity: item.opacity,
+            turned: _turned,
           );
         case StagedDuplexEnd():
           _duplexEnd(canvas, item.centre, item.turn, item.opacity);
@@ -700,68 +1099,7 @@ class ReplicationScene extends CustomPainter {
       }
       _ring(ring).draw(canvas, near: near);
       if (turned) canvas.restore();
-      if (near && ring.kind == RingKind.mcmN) {
-        _cmgPartners(canvas, ring);
-      }
     }
-  }
-
-  /// Cdc45 and GINS, bound on the MCM ring's side, complete CMG.
-  void _cmgPartners(Canvas canvas, StagedRing ring) {
-    final double opacity = ring.opacity * ring.partners;
-    if (opacity <= 0) return;
-    final Offset c = ring.centre;
-    if (opacity < 1) {
-      canvas.saveLayer(
-        Rect.fromCenter(
-          center: c + const Offset(-40, 8),
-          width: 64,
-          height: 80,
-        ),
-        Paint()..color = Colors.black.withValues(alpha: opacity),
-      );
-    }
-    // Cdc45 below, the four-subunit GINS above, both on the ring's side.
-    molecules.draw(
-      canvas,
-      c + const Offset(-39, 22),
-      const Size(27, 25),
-      Color.lerp(inks.helicase, Colors.black, 0.08)!,
-      seed: 46,
-      channel: false,
-      angle: _turned ? math.pi : 0,
-    );
-    molecules.draw(
-      canvas,
-      c + const Offset(-40, -6),
-      const Size(25, 21),
-      Color.lerp(inks.helicase, Colors.white, 0.1)!,
-      seed: 53,
-      channel: false,
-      angle: _turned ? math.pi : 0,
-    );
-    if (opacity < 1) canvas.restore();
-  }
-
-  void _activeSite(
-    Canvas canvas,
-    Offset p,
-    double pulse,
-    Color color,
-    double opacity,
-  ) {
-    if (opacity <= 0) return;
-    canvas.drawCircle(
-      p,
-      12,
-      _fill
-        ..color = Colors.black
-        ..shader = ui.Gradient.radial(p, 12, <Color>[
-          color.withValues(alpha: (0.1 + pulse * 0.08) * opacity),
-          color.withValues(alpha: 0),
-        ]),
-    );
-    _fill.shader = null;
   }
 
   /// Displaced RNA peels away from the template towards FEN1 as a short,

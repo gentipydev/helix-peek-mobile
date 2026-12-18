@@ -27,85 +27,96 @@ void main() {
   const Size size = Size(376, 562);
   const double ratio = 2;
 
-  testWidgets('every label line lands on what it names', (
-    WidgetTester tester,
-  ) async {
-    late ReplicationInks inks;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.analysis,
-        home: Builder(
-          builder: (BuildContext context) {
-            inks = ReplicationInks.of(context);
-            return const SizedBox.shrink();
-          },
+  for (final ReplicationTour tour in ReplicationTour.values) {
+    testWidgets('${tour.name}: every label line lands on what it names', (
+      WidgetTester tester,
+    ) async {
+      late ReplicationInks inks;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.analysis,
+          home: Builder(
+            builder: (BuildContext context) {
+              inks = ReplicationInks.of(context);
+              return const SizedBox.shrink();
+            },
+          ),
         ),
-      ),
-    );
-    final ReplicationMolecules molecules = ReplicationMolecules();
-    addTearDown(molecules.dispose);
-    final double scale = math.min(size.width / 360, size.height / 600);
-    final Offset corner = Offset(
-      (size.width - 360 * scale) / 2,
-      (size.height - 600 * scale) / 2,
-    );
-    final List<String> faults = <String>[];
-    int judged = 0;
-    await tester.runAsync(() async {
-      for (
-        int step = 0;
-        step <= ReplicationTimeline.durationSeconds * 2;
-        step++
-      ) {
-        final double s = step / 2;
-        final (List<StagedLabel> labels, List<(Offset, Offset)> fading) =
-            _stagedAt(s, size);
-        final List<StagedLabel> named = <StagedLabel>[
-          for (final StagedLabel label in labels)
-            if (label.target case final Offset target
-                when label.opacity >= 0.95 &&
-                    !fading.any(
-                      ((Offset, Offset) f) => _inEllipse(target, f.$1, f.$2),
-                    ))
-              label,
-        ];
-        // One drawing for each thing named, in the marker colour.
-        final Map<SceneInk, Uint8List> drawn = <SceneInk, Uint8List>{};
-        for (final StagedLabel label in named) {
-          judged++;
-          final SceneInk ink = label.names ?? label.ink;
-          if (const <SceneInk>[
-            SceneInk.ink,
-            SceneInk.quiet,
-          ].contains(ink)) {
-            faults.add('$s s: ${label.key} names no drawn colour ($ink)');
-            continue;
-          }
-          final Uint8List pixels = drawn[ink] ??= await _draw(
-            s,
-            size * ratio,
-            ratio,
-            _marked(inks, ink),
-            molecules,
-          );
-          final Offset at = (corner + label.target! * scale) * ratio;
-          if (!_landsOn(pixels, size * ratio, at, 3 * scale * ratio)) {
-            faults.add('$s s: ${label.key} misses ${ink.name}');
+      );
+      final ReplicationMolecules molecules = ReplicationMolecules();
+      addTearDown(molecules.dispose);
+      final double scale = math.min(size.width / 360, size.height / 600);
+      final Offset corner = Offset(
+        (size.width - 360 * scale) / 2,
+        (size.height - 600 * scale) / 2,
+      );
+      final List<String> faults = <String>[];
+      int judged = 0;
+      await tester.runAsync(() async {
+        for (
+          int step = 0;
+          step <= tour.seconds * 2;
+          step++
+        ) {
+          final double s = step / 2;
+          final ReplicationMoment moment = ReplicationMoment(s, tour);
+          // Through a dissolve every colour is a blend with the ground.
+          if (moment.shown < 1) continue;
+          final (List<StagedLabel> labels, List<(Offset, Offset)> fading) =
+              _stagedAt(moment, size);
+          final List<StagedLabel> named = <StagedLabel>[
+            for (final StagedLabel label in labels)
+              if (label.target case final Offset target
+                  when label.opacity >= 0.95 &&
+                      !fading.any(
+                        ((Offset, Offset) f) => _inEllipse(target, f.$1, f.$2),
+                      ))
+                label,
+          ];
+          // One drawing for each thing named, in the marker colour.
+          final Map<SceneInk, Uint8List> drawn = <SceneInk, Uint8List>{};
+          for (final StagedLabel label in named) {
+            judged++;
+            final SceneInk ink = label.names ?? label.ink;
+            if (const <SceneInk>[
+              SceneInk.ink,
+              SceneInk.quiet,
+            ].contains(ink)) {
+              faults.add('$s s: ${label.key} names no drawn colour ($ink)');
+              continue;
+            }
+            final Uint8List pixels = drawn[ink] ??= await _draw(
+              moment,
+              size * ratio,
+              ratio,
+              _marked(inks, ink),
+              molecules,
+            );
+            final Offset at = (corner + label.target! * scale) * ratio;
+            if (!_landsOn(pixels, size * ratio, at, 3 * scale * ratio)) {
+              faults.add('$s s: ${label.key} misses ${ink.name}');
+            }
           }
         }
-      }
+      });
+      expect(faults, isEmpty, reason: faults.join('\n'));
+      // A tour names something at almost every moment.
+      expect(
+        judged,
+        greaterThan(tour == ReplicationTour.full ? 600 : 150),
+        reason: 'lines judged',
+      );
     });
-    expect(faults, isEmpty, reason: faults.join('\n'));
-    // The tour names something at almost every moment.
-    expect(judged, greaterThan(600), reason: 'lines judged');
-  });
+  }
 }
 
-/// The scene's labels at playback second [s], staged as the painter stages
-/// them on a canvas of [size], and where a protein fading in or out lies,
-/// as an ellipse on the screen.
-(List<StagedLabel>, List<(Offset, Offset)>) _stagedAt(double s, Size size) {
-  final ReplicationMoment moment = ReplicationMoment(s);
+/// The scene's labels at [moment], staged as the painter stages them on a
+/// canvas of [size], and where a protein fading in or out lies, as an
+/// ellipse on the screen.
+(List<StagedLabel>, List<(Offset, Offset)>) _stagedAt(
+  ReplicationMoment moment,
+  Size size,
+) {
   final ReplicationFrame frame = moment.frame;
   final ReplicationCamera camera = ReplicationCamera.at(moment);
   final double scale = math.min(size.width / 360, size.height / 600);
@@ -166,9 +177,9 @@ bool _inEllipse(Offset p, Offset centre, Offset half) {
   return x * x + y * y < 1;
 }
 
-/// The scene at playback second [s], labels off, as RGBA bytes.
+/// The scene at [moment], labels off, as RGBA bytes.
 Future<Uint8List> _draw(
-  double s,
+  ReplicationMoment moment,
   Size size,
   double ratio,
   ReplicationInks inks,
@@ -177,8 +188,8 @@ Future<Uint8List> _draw(
   final ui.PictureRecorder recorder = ui.PictureRecorder();
   final Canvas canvas = Canvas(recorder)..scale(ratio);
   ReplicationScene(
-    timeline: const ReplicationTimeline(),
-    at: () => s / ReplicationTimeline.durationSeconds,
+    timeline: ReplicationTimeline(moment.tour),
+    at: () => moment.seconds / moment.tour.seconds,
     molecules: molecules,
     inks: inks,
     showLabels: false,

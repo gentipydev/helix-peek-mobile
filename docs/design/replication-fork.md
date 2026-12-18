@@ -1,6 +1,6 @@
 # Genome replication: from an origin to two forks
 
-![Two forks leaving the origin in the guided replication animation](replication-fork.png)
+![Two forks leaving the origin in the full tour](replication-fork.png)
 
 ## Experience
 
@@ -12,16 +12,75 @@ this view at `/replication`. The subject is a human origin firing and one of its
 forks followed through an illustrative 200-base-pair stretch with two
 100-nucleotide Okazaki fragments.
 
-Playback takes 3 min 32 s at 1×, with 0.25×, 0.5×, 1.5× and 2× available. The
+It comes in two lengths, on one model and one clock, named over the scene as
+the search names its two lists: the chosen one bright over an accent line.
+
+- **Essentials**, which it opens on, is the fork's story in 67 seconds, for a
+  reader meeting replication for the first time: one DNA becomes two; helicase
+  unwinds; a primer starts each strand; DNA polymerase pairs bases; the
+  leading strand; the lagging strand in fragments; the fragments joined; two
+  duplexes, each with one old strand and one new.
+- **Full detail** is the whole tour, 3 min 32 s: the origin, its licensing and
+  firing, both forks, and every machine at the upper fork.
+
+A tap on the other name changes tour at the same moment of the model, playing
+or paused as it was. Where the essentials tour leaves that moment out, it picks
+up at the next thing it shows; from a tour's last frame the other starts from
+its beginning.
+
+Playback has 0.25×, 0.5×, 1.5× and 2× beside 1×. The
 shared transport bar (`TransportBar`) provides pause, replay and chapter stepping. The
 walk's vertical scrubber sits beside the scene: dragging pauses and seeks, with
-a bubble showing the time and phase. Short captions describe the action below
-it. Reduced motion starts on a still. Backgrounding pauses playback, and opening
-the research sheet also pauses it. "Whole fork" keeps the whole scene in view at
+a bubble showing the time and phase. One caption describes the action below
+the scene, in a box as tall as the tour's tallest caption at that width, so
+the scene keeps its size from caption to caption. Reduced motion starts on a still. Backgrounding pauses playback, and opening
+the research sheet also pauses it. "Whole fork", beside the tours' names, keeps the whole scene in view at
 the current playback time; "Follow steps" resumes the guided framing. Switching
 between them glides over half a second (it cuts under reduced motion).
 
-### Chapters
+**A tap on a protein** holds the frame and says what it is: its name beside
+its colour and one line on what it does (`ProteinKind`), on a card at the far
+end of the scene from it. A tap anywhere else, the card included, puts the
+card away and plays on, if the tap on the protein is what stopped the tour; a
+tour the reader had paused stays paused. Playing, seeking or stepping puts the
+card away too. A protein is read as the box its body fills, and a small one
+as at least 44 pixels across.
+
+**On a tour's last frame** a card over the foot of the scene sums it up, "One
+DNA, copied into two: each copy keeps one old strand and gains one new
+strand", with Replay and the other tour by name.
+
+### The essentials tour
+
+| Playback | Stop | Model | View |
+| --- | --- | --- | --- |
+| 0 s | One DNA becomes two | 0 s | The whole fork, no protein named: Parental DNA, Copy 1, Copy 2, and one duplex's old and new strands |
+| 8 s | Helicase | 2 s | The CMG at the fork |
+| 15 s | Primer | 7.6 s | Primase laying the first fragment's RNA primer |
+| 23 s | DNA polymerase | 15 s | Pol ε: lettered bases, each new one arriving to pair |
+| 31.5 s | Leading strand | 20.5 s | The same view, held |
+| 39.5 s | Lagging strand | 77 s | Pol δ on the second fragment, growing towards the first |
+| 49 s | Fragments joined | 101.5 s | Ligase at the nick |
+| 57.5 s | Two DNA molecules | 110.5 s | The whole fork again, "One old + one new in each" |
+
+It is the full tour's model, abridged (`ReplicationTour.stops`): excerpts
+played no faster than about one model second a second, which is the pace the
+full tour plays its fork at, so nothing in it moves faster than it was staged
+to. Each stop lasts at least as long as its caption takes to read: two
+seconds, and one for every fourteen characters. Where it leaves the model's
+time out, before the lagging strand and before ligation, it does not jump:
+the scene dissolves to the ground over half a second and back over the next
+(`TourStop.cut`, `ReplicationMoment.shown`), the camera holding. Stops that
+share a view are one hold of the camera, and their words stay up.
+
+Its captions are one sentence each, in plain words, naming one protein at
+most, and none in the opening; they fit two lines on a 390-point phone. Its
+labels are plain too ("Helicase: unzips the double helix", "DNA polymerase:
+adds one base at a time", "Ligase: joins the pieces"), fewer, and without the
+strands' 5′ and 3′; the clamp and its loader are drawn but not named, and a
+tap names them. The full tour keeps its captions and labels.
+
+### The full tour's chapters
 
 | Playback | View |
 | --- | --- |
@@ -195,10 +254,13 @@ requires a later fragment outside this example.
 
 ## Visual language
 
-- The same warm dark ground as Protein Analysis → Ribosome. The DNA and the
-  ring proteins are drawn flat, with no gradient, highlight, shadow or
-  texture. The other proteins keep the lit, folded material of the Ribosome
-  cutaway. Colours come from theme tokens (`ReplicationInks`).
+- The app's warm dark ground. Everything is drawn flat, the DNA and every
+  protein, with no gradient, highlight, shadow or texture: a face in the
+  protein's colour, its walls one darker step under it
+  (`ReplicationInks.sideOf`), its edges and seams a further step (`edgeOf`).
+  The lit, folded envelopes the proteins that are not rings once wore are
+  gone (`ReplicationMolecules.paintFolded`), and with them the glow at a
+  working active site. Colours come from theme tokens (`ReplicationInks`).
 - One colour per strand: grey parental, teal new DNA, amber RNA; each strand's
   bases and phosphate beads wear its colour. The three stay at least 20 ΔE00
   apart for normal vision and through protan, deutan and tritan simulation.
@@ -214,8 +276,38 @@ requires a later fragment outside this example.
   further step (`edgeOf`). The strand inside is seen entering the hole and
   leaving below. An open ring (RFC, PCNA and MCM2–7 as they are loaded) is its
   closed layout pressed into the rest of the circle, so the gap opens at one
-  interface and no subunit overlaps another. Other proteins are lit, folded
-  envelopes with cut faces exposing the DNA inside.
+  interface and no subunit overlaps another.
+- Every other protein is a flat block with its own outline
+  (`ProteinShape`), so it is known by its shape as well as its colour:
+  the polymerases an open hand; primase–Pol α two lobes, primase ahead and
+  Pol α behind; ligase two brackets; RPA a pill of three domains along its
+  strand; FEN1 a block with a bite out of the corner the flap enters; GINS
+  four subunits and Cdc45 one, tints of the CMG's colour; Cdt1 a small
+  block; topoisomerase II its two lobed monomers. An enzyme the DNA runs
+  through (a polymerase, primase, ligase) is two jaws over a floor in the
+  walls' tone: the floor is drawn behind the DNA and the jaws in front, as a
+  ring's two halves are, so the strands inside are always in sight. Its face
+  turns to lie along its DNA, and its walls always hang down the screen, in
+  the lower fork's turned pass too.
+- An enzyme that makes a strand stands mostly ahead of the 3′ end it
+  extends, its middle 8 or 9 units on, so the clamp 16 nucleotides behind
+  the end is left clear: no polymerase covers its PCNA. The template lies
+  along its long jaw; its short jaw holds the finished duplex behind the
+  end, and the palm ahead of that jaw is open for the next base.
+- In the close-ups each base wears its letter on a tile of its strand's
+  colour (`GenomeReplication.templateAt` and `complement`; an RNA base's T is
+  a U), and each new base is seen arriving: whole, from ahead of the strand's
+  end and the new strand's side, over the last four nucleotides the end
+  travels before reaching its place, fading in as it comes, docked as it
+  starts to pair, and bonded as its backbone reaches it
+  (`ReplicationGeometry.arrival`). Letters are five strokes each, drawn as
+  paths, so they are sharp at every zoom. They are drawn only where one is at
+  least 7 pixels high on the canvas, and fade out over the half pixel under
+  that (`ReplicationScene.lettering`): in the polymerase close-ups on a phone
+  390 or 320 points wide, never on the whole fork or the bubble, and on a
+  320 × 568 phone, whose scene is drawn at little over half size, only in the
+  closest views, of the flap and the nick. A rung seen nearly end-on has no
+  room for a tile and shows none.
 - The two bases of a pair end square at a gap, bridged by the pair's hydrogen
   bonds: two thin lines for A·T, three for G·C. They come with the close-ups,
   form as a new base docks and break as the fork reaches the pair. At the
@@ -228,6 +320,18 @@ requires a later fragment outside this example.
   line, nor passes over a protein other than the one what it names lies in.
   Direction arrows lie on nothing. Two names that share a place take turns
   rather than overlap.
+- In the "Two forks" overview, where the whole bubble is small on the
+  screen, no protein covers another and every new strand is in sight. The
+  primase that starts each leading strand works with the CMG just ahead of
+  its primer's end, so it stands behind that end, against the helicase's
+  back, and comes into sight as the two helicases clear the origin; a
+  leading strand's clamp comes as that primase leaves the place it rides in;
+  the first fragment's clamp comes once the fragment is long enough to hold
+  it; a lagging primase comes in from the side away from the fork; and Cdc45
+  and GINS sit high on the CMG's side, clear of Pol ε below. One thing is
+  left as the model has it: the chapter opens on the two helicases, which
+  have just passed each other at the origin, and they are clear of each
+  other 0.7 seconds into it.
 - Labels can be hidden. The information sheet explains the model and links
   primary structures and experimental research.
 
@@ -257,8 +361,11 @@ animation cannot flicker:
   for the first moments of its slide in and the last of its slide out.
 
 `ReplicationStaging` stages every element as keyed, continuous values, and
-`replication_smoothness_test` walks the whole tour at 60 fps and fails on any
-jump, pop, kink or camera jolt. `replication_rings_test` draws each ring
+`replication_smoothness_test` walks both tours at 60 fps and fails on any
+jump, pop, kink or camera jolt. The essentials tour's two cuts are the one
+exception it allows, and only behind the dissolve: while less than a
+fiftieth of the scene shows, what is under it may be elsewhere, and the
+dissolve itself may change by no more than any other fade. `replication_rings_test` draws each ring
 alone, swept through a turn, an opening and its ATP wave in steps of a
 fortieth of a pixel, averaged from 8 × 8 samples a pixel so a rasterizer's
 quarter-step antialiasing cannot pass for a pop, and fails if any pixel
@@ -279,36 +386,112 @@ accessory factors, explicit kinase action and proofreading.
 
 `genome_replication.dart` owns the sequence, origin, fork travel, strand
 pieces, primer replacement and the timing of initiation and topoisomerase II.
-`replication_tour.dart` maps the 212-second tour to that model.
-`replication_camera.dart` frames each chapter and eases between views.
+`replication_tour.dart` maps each tour's playback to that model: the full
+tour's 212 seconds on one clock, the essentials tour's 67 on three, one for
+each stretch between its cuts.
+`replication_camera.dart` frames each stop and eases between views.
 `replication_staging.dart` stages everything shown; `replication_scene.dart`
-draws it, the lower fork as a turned pass. `replication_rings.dart` and
-`replication_topo.dart` draw the ring proteins and topoisomerase II. Pictures
-are recorded once and disposed with the screen.
+draws it, the lower fork as a turned pass, and lays it out on a canvas
+(`SceneLayout`), which a tap is read against. `replication_rings.dart`,
+`replication_molecules.dart` and `replication_topo.dart` draw the ring
+proteins, the other proteins and topoisomerase II; `replication_proteins.dart`
+has each protein's name and line. Nothing is recorded as a picture any more:
+every shape is a path made once.
 
 The domain checks cover primer composition, synthesis after unwinding, opposite
 extension directions, RNA replacement before sealing, the remaining final
 primer, the origin's symmetry, the hand-over from the bubble to the tour,
 topoisomerase II's order (the T-segment only crosses a cut, open gate), and the
 rest at each primer end while the clamp changes hands.
+`replication_tour_test` holds the two tours to each other: the full tour is
+every chapter on its old clock with its captions; the essentials tour lasts
+60 to 75 seconds, tells its eight stops in order on the same model, which
+never runs backwards, gives each caption its reading time, and writes each as
+one plain sentence naming one protein at most; and a reader changing tours
+keeps their place.
 `replication_biology_test` checks that RFC holds the primer end on the face of
 PCNA that Pol δ binds, once Pol α has let go, and that PCNA stays on the DNA
 until the nick is sealed.
 Widget checks cover navigation, autoplay, pause, phase seeking, replay, reduced
 motion, lifecycle changes, the research sheet, the side scrubber and small or
-enlarged-text layouts. Camera checks cover working-site visibility, continuity,
-tracking and the whole-fork override. `replication_labels_test` stages the tour
-every quarter second on a tall and a narrow phone and measures each close-up
+enlarged-text layouts, for both tours; the essentials tour's opening, with no
+protein named; changing tours; a tap on a protein and on what is not one; and
+the recap with its two buttons. Camera checks cover working-site visibility, continuity,
+tracking and the whole-fork override. `replication_labels_test` stages both
+tours every quarter second on a tall and a narrow phone and measures each close-up
 label, name and note, in the app's font. It fails if a label lies on DNA, a
 protein, other words or off the frame; if its line crosses other words or
 another line, or passes over a protein other than the one what it names lies
 in; or if a direction arrow lies on a protein or the DNA.
-`replication_targets_test` draws the scene every half second with its labels
+`replication_targets_test` draws the scene of both tours every half second with its labels
 off and what each label names in a marker colour, and fails if a line does
 not land on it.
+`replication_bases_test` holds base pairing: each new base is the complement
+of its template's, U for T in RNA; bases are lettered in the polymerase
+close-ups and nowhere a letter would be under 7 pixels; each new base is seen
+on its way in before it pairs; a lettered base is drawn as a tile and an
+unlettered one as a bar; and every protein on the scene answers a tap on it,
+in both tours, the full tour showing every protein there is a line for.
+`replication_forks_test` holds the "Two forks" overview: from the moment the
+two helicases are clear of each other, within the chapter's first second, no
+protein's body reaches more than a unit into another's, a CMG's two tiers
+being one protein; and no more than a ring's near rim ever lies over a new
+strand, under 15 nucleotides in a row and under a fifth of what a fork has
+made.
 
-To capture the real screen at 390 and 320 logical pixels:
+### Frame times
+
+The scene is staged afresh for every frame that shows a new moment, since
+everything on it is a function of the moment; a frame painted again, and a tap
+on a paused frame, use the layout already made (`ReplicationScene.layoutFor`).
+Within a frame each enzyme's state is worked out once and shared by the
+molecules, RPA and the words, and the strands' pieces once for every window on
+them. The caption and the screen reader's line are rebuilt when they change,
+not every frame.
+
+Measured on 2026-12-18, the full tour before this work (`a7a600a`) and both
+tours after:
+
+| | Before, full | After, essentials | After, full |
+| --- | --- | --- | --- |
+| Stage and paint, worst | 192 ms | 5.7 ms | 5.6 ms |
+| Stage and paint, 99th percentile | 8.5 ms | 1.5 ms | 2.2 ms |
+| Software raster, mean | 50.9 ms | 4.4 ms | 4.2 ms |
+| Software raster, 99th percentile | 107.6 ms | 7.0 ms | 8.4 ms |
+
+That is `test/replication_frame_time_check.dart`, every frame at 60 a second
+on a 362 × 620 canvas at 2.75 pixels a point, on a Mac, in a debug build, the
+raster in software: a comparison of the two drawings, not a phone's frame
+times. The old worst frame was a protein's lit picture being recorded the
+first time it came on screen, and the old raster cost was those pictures: some
+sixty gradients and a blurred shadow each, drawn again every frame.
+
+```sh
+REPLICATION_FRAME_TIMES=1 flutter test test/replication_frame_time_check.dart
+```
+
+A phone's own frame times are measured on the phone, in a release build, by
+the engine (`FrameTiming`), with the tour playing once at 1×:
+
+```sh
+flutter run --release -d <device> -t tool/replication_frames.dart --dart-define=TOUR=essentials
+flutter run --release -d <device> -t tool/replication_frames.dart --dart-define=TOUR=full
+```
+
+No Android phone was at hand on 2026-12-18, and the emulator does not run on
+the Mac this was written on: the release build was measured on that Mac
+(Apple silicon, Impeller on Metal) instead, and a run on a mid-range Android
+phone is owed.
+
+### Shots
+
+To capture the real screen at 390 and 320 logical pixels, both tours, every
+stop and the moments a review asks for (the opening, a polymerase close-up
+with a base arriving, the two forks' overview as it opens, the ending with
+its recap):
 
 ```sh
 REPLICATION_DESIGN_SHOTS=/tmp/replication flutter test test/replication_design_render_check.dart
 ```
+
+It writes `<width>-<tour>-<moment>.png`.

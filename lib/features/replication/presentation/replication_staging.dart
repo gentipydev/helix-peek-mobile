@@ -9,6 +9,8 @@ import '../domain/replication_tour.dart';
 import 'replication_camera.dart';
 import 'replication_geometry.dart';
 import 'replication_inks.dart';
+import 'replication_molecules.dart';
+import 'replication_proteins.dart';
 
 /// Something on the fork at one moment: where it is, and how present. Every
 /// value is a continuous function of the moment, so nothing on the stage can
@@ -26,23 +28,44 @@ sealed class StagedItem {
   final double opacity;
 }
 
-/// A folded protein envelope, drawn from a recorded picture.
+/// A protein that is not a ring, drawn flat from its [shape]: turned by
+/// [angle] to lie along its DNA, and a tint of its [ink] where two proteins
+/// share a colour family.
 final class StagedMolecule extends StagedItem {
   const StagedMolecule(
     String key,
+    this.protein,
+    this.shape,
     this.ink,
-    Offset centre,
-    this.size, {
-    this.seed = 11,
-    this.channel = true,
+    Offset centre, {
     this.angle = 0,
+    this.scale = 1,
+    this.tint = 0,
     double opacity = 1,
   }) : super(key, centre, opacity);
+  final ProteinKind protein;
+  final ProteinShape shape;
   final SceneInk ink;
-  final Size size;
-  final int seed;
-  final bool channel;
   final double angle;
+  final double scale;
+
+  /// Towards white (above 0) or black (below), as a share.
+  final double tint;
+
+  Size get size => shape.size * scale;
+
+  /// Half the width and height of the upright box that holds the ellipse
+  /// its turned body fills.
+  Offset get half {
+    final double w = size.width / 2;
+    final double h = size.height / 2;
+    final double c = math.cos(angle);
+    final double s = math.sin(angle);
+    return Offset(
+      math.sqrt(w * w * c * c + h * h * s * s),
+      math.sqrt(w * w * s * s + h * h * c * c),
+    );
+  }
 }
 
 /// Which ring of domains a [StagedRing] is.
@@ -82,6 +105,17 @@ final class StagedRing extends StagedItem {
 
   /// How present the CMG's Cdc45 and GINS are.
   final double partners;
+
+  /// Which protein the ring is: MCM2–7 is the CMG helicase once Cdc45 and
+  /// GINS have joined it.
+  ProteinKind get protein => switch (kind) {
+    RingKind.pcna => ProteinKind.pcna,
+    RingKind.mcmN ||
+    RingKind.mcmC => partners > 0.5 ? ProteinKind.helicase : ProteinKind.mcm,
+    RingKind.rfc => ProteinKind.rfc,
+    RingKind.orc => ProteinKind.orc,
+    RingKind.cdc6 => ProteinKind.cdc6,
+  };
 }
 
 /// Topoisomerase II, and how far through its cycle it is: [gate] opens the
@@ -111,13 +145,6 @@ final class StagedDuplexEnd extends StagedItem {
   const StagedDuplexEnd(String key, Offset centre, this.turn, double opacity)
     : super(key, centre, opacity);
   final double turn;
-}
-
-/// The soft light of a working active site.
-final class StagedGlow extends StagedItem {
-  const StagedGlow(super.key, super.centre, this.ink, this.pulse, super.opacity);
-  final SceneInk ink;
-  final double pulse;
 }
 
 /// A stretch of template drawn again over the protein it passes through,
@@ -270,10 +297,19 @@ class ReplicationStaging {
   ReplicationFrame get _f => g.frame;
   double get _s => _f.seconds;
 
+  /// Whether the words are the essentials tour's: plain, and few.
+  bool get _plain => moment.tour == ReplicationTour.essentials;
+
+  // Each enzyme's state is worked out once a frame, and shared by the
+  // molecules, RPA and the words.
+  final Map<int, _Enzyme> _primases = <int, _Enzyme>{};
+  final Map<int, _Enzyme> _deltas = <int, _Enzyme>{};
+  final Map<int, _Enzyme> _ligases = <int, _Enzyme>{};
+  final Map<int, StagedRing?> _clamps = <int, StagedRing?>{};
+  final Map<int, StagedRing?> _loaders = <int, StagedRing?>{};
+
   static double _eased(double t, double start, double end) =>
       ReplicationFrame.eased(t, start, end);
-
-  double get _pulse => 0.5 + 0.5 * math.sin(_s * 2.4);
 
   // --- The enzymes' states, shared by the molecules, RPA and the words. ---
 
@@ -299,7 +335,9 @@ class ReplicationStaging {
   /// hexamer, below the origin, its N-terminal tier facing its partner; at
   /// firing it leaves dsDNA for the leading-strand template, passes its
   /// partner, and from then on travels with the fork.
-  ({Offset centre, double opacity, double open}) get _cmg {
+  late final ({Offset centre, double opacity, double open}) _cmg = _cmgNow();
+
+  ({Offset centre, double opacity, double open}) _cmgNow() {
     final double index;
     if (_s >= -30) {
       index = _f.fork - 6.1;
@@ -327,53 +365,104 @@ class ReplicationStaging {
     return ReplicationGeometry.ease(speed / 1.2);
   }
 
+  /// Where an enzyme at work on the 3′ end or the nick at [index] stands,
+  /// and how it is turned: its middle ahead of the end by its shape's own
+  /// measure, along the DNA, the way the strand grows, so the clamp behind
+  /// the end is left clear. A lagging-strand enzyme is a leading one turned
+  /// half way round.
+  (Offset, double) _stand(
+    double index,
+    ProteinShape shape, {
+    required bool leading,
+    double? ahead,
+  }) {
+    final double angle =
+        _axis(index, leading: leading) + (leading ? 0 : math.pi);
+    return (
+      g.centre(index, leading: leading) +
+          Offset(math.sin(angle), -math.cos(angle)) * (ahead ?? shape.site),
+      angle,
+    );
+  }
+
   /// Primase–Pol α on lagging fragment [k] (−1, 0 or 1): it arrives as its
   /// primer starts, and lets the primer end go once its DNA is made, so RFC
   /// can take it.
-  _Enzyme _primase(int k) {
+  _Enzyme _primase(int k) => _primases[k] ??= _primaseNow(k);
+
+  _Enzyme _primaseNow(int k) {
     final double start = ReplicationFrame.primedAt(k);
     final double done = ReplicationFrame.primerDoneAt(k);
-    final double arrival = _eased(_s, start - 1, start);
+    // The bubble's first fragment is primed beside the CMG, which the fork
+    // carries clear of it in a moment: there primase comes a moment later,
+    // and leaves ahead of the end Pol δ takes straight on, out of the way
+    // of the clamp behind it.
+    final double arrival = k < 0
+        ? _eased(_s, start - 0.6, start + 0.4)
+        : _eased(_s, start - 1, start);
     final double departure = _eased(_s, done, done + (k < 0 ? 2 : 0.9));
     // Where Pol α left its primer end: the tip, held once it lets go.
-    final Offset site = g.centre(
-      ReplicationFrame(math.min(_s, done)).tipOf(k),
+    final double tip = k < 0
+        ? _f.tipOf(k)
+        : ReplicationFrame(math.min(_s, done)).tipOf(k);
+    final (Offset home, double angle) = _stand(
+      tip,
+      ProteinShape.primase,
       leading: false,
     );
     return _Enzyme(
-      site: site,
+      site: g.centre(tip, leading: false),
+      // It comes in from the side away from the fork, clear of the CMG.
       centre:
-          site + Offset(24 * (1 - arrival + departure), -13 * (1 - arrival)),
+          home + Offset(24 * (1 - arrival + departure), 13 * (1 - arrival)),
+      angle: angle,
       opacity: arrival * (1 - departure),
     );
   }
 
-  /// Primase–Pol α starting the leading strand at the origin.
-  _Enzyme get _leadingPrimase {
-    final double arrival = _eased(_s, -30, -29);
+  /// Primase–Pol α starting the leading strand at the origin. The CMG is
+  /// just ahead of this primer's end all the while it is made, so here the
+  /// enzyme stands behind the end, against the helicase's back, and comes
+  /// into sight as the two helicases clear the origin.
+  late final _Enzyme _leadingPrimase = _leadingPrimaseNow();
+
+  _Enzyme _leadingPrimaseNow() {
+    final double arrival = _eased(_s, -27.1, -25.7);
     final double departure = _eased(_s, -23, -21);
-    final Offset site = g.centre(
-      ReplicationFrame(math.min(_s, -23)).leadingTip,
+    final double tip = ReplicationFrame(math.min(_s, -23)).leadingTip;
+    final (Offset home, double angle) = _stand(
+      tip,
+      ProteinShape.primase,
       leading: true,
+      ahead: -(ProteinShape.primase.size.height / 2 + 3),
     );
     return _Enzyme(
-      site: site,
+      site: g.centre(tip, leading: true),
       centre:
-          site + Offset(-24 * (1 - arrival + departure), -13 * (1 - arrival)),
+          home + Offset(-24 * (1 - arrival + departure), 13 * (1 - arrival)),
+      angle: angle,
       opacity: arrival * (1 - departure),
     );
   }
 
   /// Pol ε takes the leading strand from Pol α, with its PCNA.
-  _Enzyme get _epsilon {
+  late final _Enzyme _epsilon = _epsilonNow();
+
+  _Enzyme _epsilonNow() {
     final double arrival = _eased(_s, -23, -21);
-    final Offset site = g.leadingEnzyme;
+    final (Offset home, double angle) = _stand(
+      _f.leadingTip,
+      ProteinShape.polymerase,
+      leading: true,
+    );
     return _Enzyme(
-      site: site,
-      centre: site + Offset(-25 * (1 - arrival), 0),
+      site: g.leadingEnzyme,
+      centre: home + Offset(-25 * (1 - arrival), 0),
+      angle: angle,
       opacity: arrival,
       working: arrival,
-      clamp: _eased(_s, -25, -23.5),
+      // Its clamp comes as Pol α, which stands where it will ride, leaves.
+      clamp: _eased(_s, -22.3, -21.2),
     );
   }
 
@@ -403,13 +492,14 @@ class ReplicationStaging {
   /// strand's does.
   static (double, double, double, double, double, double) _loading(int k) {
     if (k < 0) {
+      // Once the fragment is long enough to hold it behind its end.
       final double start = ReplicationFrame.primedAt(k);
       return (
-        start + 1.2,
-        start + 2.2,
-        start + 2.3,
-        start + 2.9,
-        start + 2.9,
+        start + 2.5,
+        start + 3.3,
+        start + 3.3,
+        start + 3.5,
+        start + 3.5,
         start + 4.2,
       );
     }
@@ -451,17 +541,25 @@ class ReplicationStaging {
 
   /// Pol δ on lagging fragment [k], with its clamp, which stays on the DNA
   /// after Pol δ has gone.
-  _Enzyme _delta(int k) {
+  _Enzyme _delta(int k) => _deltas[k] ??= _deltaNow(k);
+
+  _Enzyme _deltaNow(int k) {
     final double handoff = ReplicationFrame.handoffAt(k);
     final double end = _deltaEnd(k);
     final double arrival = _eased(_s, handoff, handoff + 2);
     final double departure = _eased(_s, end, end + 2);
-    final Offset site = g.centre(_laggingTip(k), leading: false);
+    final double tip = _laggingTip(k);
+    final (Offset home, double angle) = _stand(
+      tip,
+      ProteinShape.polymerase,
+      leading: false,
+    );
     final (double arrive, double arrived, _, _, _, _) = _loading(k);
     final (double unload, double unloaded) = _unloading(k);
     return _Enzyme(
-      site: site,
-      centre: site + Offset(-25 * (1 - arrival + departure), 0),
+      site: g.centre(tip, leading: false),
+      centre: home + Offset(-25 * (1 - arrival + departure), 0),
+      angle: angle,
       opacity: arrival * (1 - departure),
       working: arrival * (1 - _eased(_s, end - 0.6, end)),
       clamp: _eased(_s, arrive, arrived) * (1 - _eased(_s, unload, unloaded)),
@@ -488,23 +586,31 @@ class ReplicationStaging {
 
   double get _fen1 => _fen1Of(1);
 
+  /// Beside Pol δ's open palm, where the displaced flap comes out.
   Offset _fen1CentreOf(int k) =>
-      g.centre(_laggingTip(k), leading: false) + const Offset(-33, 24);
+      g.centre(_laggingTip(k), leading: false) + const Offset(-46, 22);
 
   Offset get _fen1Centre => _fen1CentreOf(1);
 
   /// DNA ligase I at the nick fragment [k] leaves behind.
-  _Enzyme _ligaseOf(int k) {
+  _Enzyme _ligaseOf(int k) => _ligases[k] ??= _ligaseNow(k);
+
+  _Enzyme _ligaseNow(int k) {
     final (double enter, double entered, double exit, double exited, double nick) =
         k == 0
         ? (54, 55, 56, 57.5, -10.5)
         : (102, 104, 110, 114, 89.5);
     final double entry = _eased(_s, enter, entered);
     final double leave = _eased(_s, exit, exited);
-    final Offset site = g.centre(nick, leading: false);
+    final (Offset home, double angle) = _stand(
+      nick,
+      ProteinShape.ligase,
+      leading: false,
+    );
     return _Enzyme(
-      site: site,
-      centre: site + Offset(35 * (1 - entry + leave), 0),
+      site: g.centre(nick, leading: false),
+      centre: home + Offset(35 * (1 - entry + leave), 0),
+      angle: angle,
       opacity: entry * (1 - leave),
     );
   }
@@ -587,6 +693,7 @@ class ReplicationStaging {
             open: cmg.open,
             atp: _f.fork / 12,
             firing: _firing,
+            partners: _f.cmgPartners,
             opacity: cmg.opacity,
           ),
         )
@@ -601,15 +708,42 @@ class ReplicationStaging {
           ),
         );
     }
+    // Cdc45 and GINS, bound on the MCM ring's side, complete the CMG: two
+    // tints of its colour, GINS above Cdc45.
+    final double partners = cmg.opacity * _f.cmgPartners;
+    if (partners > 0) {
+      items
+        ..add(
+          StagedMolecule(
+            'gins',
+            ProteinKind.gins,
+            ProteinShape.gins,
+            SceneInk.helicase,
+            _gins,
+            tint: 0.1,
+            opacity: partners,
+          ),
+        )
+        ..add(
+          StagedMolecule(
+            'cdc45',
+            ProteinKind.cdc45,
+            ProteinShape.cdc45,
+            SceneInk.helicase,
+            _cdc45,
+            tint: -0.08,
+            opacity: partners,
+          ),
+        );
+    }
     if (_f.cdt1 > 0) {
       items.add(
         StagedMolecule(
           'cdt1',
+          ProteinKind.cdt1,
+          ProteinShape.cdt1,
           SceneInk.cdt1,
-          cmg.centre + const Offset(34, 10),
-          const Size(24, 22),
-          seed: 17,
-          channel: false,
+          cmg.centre + _cdt1,
           opacity: _f.cdt1,
         ),
       );
@@ -625,37 +759,20 @@ class ReplicationStaging {
 
     final _Enzyme epsilon = _epsilon;
     if (epsilon.clamp > 0) {
-      rings.add(
-        _pcna(
-          'pcna-leading',
-          _f.leadingTip - 16,
-          leading: true,
-          opacity: _eased(_s, -25, -24.1),
-        ),
-      );
+      rings.add(_leadingClamp);
     }
     if (epsilon.opacity > 0) {
-      items
-        ..add(
-          StagedMolecule(
-            'pol-epsilon',
-            SceneInk.polymerase,
-            epsilon.centre,
-            const Size(77, 77),
-            seed: 7,
-            angle: -0.18,
-            opacity: epsilon.opacity,
-          ),
-        )
-        ..add(
-          StagedGlow(
-            'pol-epsilon-site',
-            epsilon.centre,
-            SceneInk.newDna,
-            _pulse,
-            epsilon.working,
-          ),
-        );
+      items.add(
+        StagedMolecule(
+          'pol-epsilon',
+          ProteinKind.polEpsilon,
+          ProteinShape.polymerase,
+          SceneInk.polymerase,
+          epsilon.centre,
+          angle: epsilon.angle,
+          opacity: epsilon.opacity,
+        ),
+      );
     }
 
     const List<int> fragments = <int>[-1, 0, 1];
@@ -706,11 +823,12 @@ class ReplicationStaging {
           items.add(
             StagedMolecule(
               leading ? 'rpa-l-$i' : 'rpa-$i',
+              ProteinKind.rpa,
+              ProteinShape.rpa,
               SceneInk.rpa,
               at,
-              const Size(23, 27) * (0.85 + 0.15 * opacity),
-              seed: 61,
-              channel: false,
+              angle: _axis(index, leading: leading),
+              scale: 0.85 + 0.15 * opacity,
               opacity: opacity,
             ),
           );
@@ -720,18 +838,17 @@ class ReplicationStaging {
 
     void primase(String key, _Enzyme p) {
       if (p.opacity > 0) {
-        items
-          ..add(
-            StagedMolecule(
-              key,
-              SceneInk.primase,
-              p.centre,
-              const Size(65, 64),
-              seed: 28,
-              opacity: p.opacity,
-            ),
-          )
-          ..add(StagedGlow('$key-site', p.centre, SceneInk.rna, _pulse, p.opacity));
+        items.add(
+          StagedMolecule(
+            key,
+            ProteinKind.primase,
+            ProteinShape.primase,
+            SceneInk.primase,
+            p.centre,
+            angle: p.angle,
+            opacity: p.opacity,
+          ),
+        );
       }
     }
 
@@ -745,27 +862,17 @@ class ReplicationStaging {
         if (ring != null) rings.add(ring);
       }
       if (d.opacity > 0) {
-        items
-          ..add(
-            StagedMolecule(
-              'pol-delta-$k',
-              SceneInk.polymerase,
-              d.centre,
-              const Size(77, 72),
-              seed: 42,
-              angle: 0.13,
-              opacity: d.opacity,
-            ),
-          )
-          ..add(
-            StagedGlow(
-              'pol-delta-$k-site',
-              d.centre,
-              SceneInk.newDna,
-              _pulse,
-              d.working,
-            ),
-          );
+        items.add(
+          StagedMolecule(
+            'pol-delta-$k',
+            ProteinKind.polDelta,
+            ProteinShape.polymerase,
+            SceneInk.polymerase,
+            d.centre,
+            angle: d.angle,
+            opacity: d.opacity,
+          ),
+        );
       }
     }
     for (final int k in <int>[0, 1]) {
@@ -774,11 +881,10 @@ class ReplicationStaging {
         items.add(
           StagedMolecule(
             k == 1 ? 'fen1' : 'fen1-0',
+            ProteinKind.fen1,
+            ProteinShape.fen1,
             SceneInk.nuclease,
             _fen1CentreOf(k),
-            const Size(40, 39),
-            seed: 83,
-            channel: false,
             opacity: fen1,
           ),
         );
@@ -788,10 +894,11 @@ class ReplicationStaging {
         items.add(
           StagedMolecule(
             k == 1 ? 'ligase' : 'ligase-0',
+            ProteinKind.ligase,
+            ProteinShape.ligase,
             SceneInk.ligase,
             ligase.centre,
-            const Size(69, 63),
-            seed: 92,
+            angle: ligase.angle,
             opacity: ligase.opacity,
           ),
         );
@@ -821,6 +928,14 @@ class ReplicationStaging {
     );
   }
 
+  /// The leading strand's clamp, behind Pol ε.
+  late final StagedRing _leadingClamp = _pcna(
+    'pcna-leading',
+    _f.leadingTip - 16,
+    leading: true,
+    opacity: _eased(_s, -22.3, -21.4),
+  );
+
   /// The DNA's direction through a ring at [index], radians from vertical.
   double _axis(double index, {required bool leading}) {
     final Offset along =
@@ -833,7 +948,10 @@ class ReplicationStaging {
   /// fragment [k], closes it around the DNA and leaves; the clamp then
   /// travels with Pol δ, and stays on the DNA until the nick Pol δ leaves is
   /// sealed. This is the clamp, or null while it is not there.
-  StagedRing? _clampOf(int k) {
+  StagedRing? _clampOf(int k) =>
+      _clamps.containsKey(k) ? _clamps[k] : _clamps[k] = _clampNow(k);
+
+  StagedRing? _clampNow(int k) {
     final (
       double arrive,
       double arrived,
@@ -869,7 +987,10 @@ class ReplicationStaging {
   /// RFC on fragment [k]'s clamp while it loads it, or null. It holds the
   /// primer end, on the clamp's front face, the face Pol δ binds next: on
   /// the lagging strand, below the clamp.
-  StagedRing? _loaderOf(int k) {
+  StagedRing? _loaderOf(int k) =>
+      _loaders.containsKey(k) ? _loaders[k] : _loaders[k] = _loaderNow(k);
+
+  StagedRing? _loaderNow(int k) {
     final (
       double arrive,
       double arrived,
@@ -981,25 +1102,29 @@ class ReplicationStaging {
   double get _overview =>
       1 - ReplicationGeometry.ease((camera.zoom - 1).abs() / 0.2);
 
-  /// How present [chapter]'s close-up labels are: they arrive as the camera
-  /// settles on the chapter and leave as it starts to move on.
-  double _chapter(ReplicationChapter chapter) {
+  /// How present the close-up labels of the stops [first] to [last], one
+  /// run of a view, are: they arrive as the camera settles on the view and
+  /// leave as it starts to move on. Across a cut the camera does not move
+  /// and the scene dissolves, words and all, so they neither arrive early
+  /// nor leave.
+  double _run(int first, int last) {
     final double t = moment.seconds;
-    const List<ReplicationChapter> all = ReplicationChapter.values;
-    final bool last = chapter.index + 1 >= all.length;
-    final double end = last
-        ? double.infinity
-        : all[chapter.index + 1].second;
-    if (t < chapter.second - 0.4 || t >= end) {
+    final ReplicationTour tour = moment.tour;
+    final List<TourStop> stops = tour.stops;
+    final double start = stops[first].second;
+    final bool cutIn = stops[first].cut;
+    final bool ends = last + 1 >= stops.length;
+    final double end = ends ? double.infinity : stops[last + 1].second;
+    if (t < start - (cutIn ? 0 : 0.4) || t >= end) {
       return 0;
     }
     if (reducedMotion) {
-      return t >= chapter.second ? 1 : 0;
+      return t >= start ? 1 : 0;
     }
-    final double arrive = chapter.index == 0
+    final double arrive = first == 0 || cutIn
         ? 1
-        : _eased(t, chapter.second - 0.4, chapter.second);
-    final double leave = last
+        : _eased(t, start - 0.4, start);
+    final double leave = ends || stops[last + 1].cut
         ? 0
         : _eased(
             t,
@@ -1013,8 +1138,23 @@ class ReplicationStaging {
     final double overview = _overview;
     // The fork's overview words belong to the tour, not to the origin.
     final double tour = _eased(_s, -1, 0);
+    final List<TourStop> stops = moment.tour.stops;
+    final (int first, int last) = moment.tour.runOf(moment.stopIndex);
+    // The run the camera is easing into, if it is moving on.
+    final (int, int)? next = last + 1 < stops.length && !stops[last + 1].cut
+        ? moment.tour.runOf(last + 1)
+        : null;
     if (overview * tour > 0) {
-      _overviewWords(overview * tour);
+      if (_plain) {
+        for (final int k in <int>[first, if (next != null) next.$1]) {
+          if (stops[k].view == ReplicationChapter.overview) {
+            _plainOverviewWords(stops[k], overview * tour);
+            break;
+          }
+        }
+      } else {
+        _overviewWords(overview * tour);
+      }
     }
     // Before the tour a zoom near 1 is only the bubble passing through it.
     // Close-up words wait until the whole fork's have mostly gone, so the
@@ -1023,12 +1163,9 @@ class ReplicationStaging {
       (0.5 - overview * tour) / 0.5,
     );
     if (closeUp > 0) {
-      final ReplicationChapter chapter = moment.chapter;
-      _closeUpWords(chapter, closeUp * _chapter(chapter));
-      if (chapter.index + 1 < ReplicationChapter.values.length) {
-        final ReplicationChapter next =
-            ReplicationChapter.values[chapter.index + 1];
-        _closeUpWords(next, closeUp * _chapter(next));
+      _closeUpWords(stops[first], closeUp * _run(first, last));
+      if (next != null) {
+        _closeUpWords(stops[next.$1], closeUp * _run(next.$1, next.$2));
       }
     }
   }
@@ -1087,17 +1224,38 @@ class ReplicationStaging {
 
   // --- Where a label's line lands: on the thing itself, wherever it is. ---
 
-  /// A point on [enzyme]'s body, [into] from its middle: it rides with the
-  /// enzyme as it slides in and out.
-  static Offset _body(_Enzyme enzyme, Offset into) => enzyme.centre + into;
+  /// A point on [enzyme]'s body, [local] from its middle in its shape's own
+  /// frame, turned as the enzyme is: it rides with the enzyme as it slides
+  /// in and out.
+  static Offset _on(_Enzyme enzyme, Offset local) {
+    final double c = math.cos(enzyme.angle);
+    final double s = math.sin(enzyme.angle);
+    return enzyme.centre +
+        Offset(local.dx * c - local.dy * s, local.dx * s + local.dy * c);
+  }
+
+  /// On a strand-making enzyme's long jaw, where the template lies: on the
+  /// left of a leading-strand enzyme, where its name is.
+  static const Offset _longJaw = Offset(-21.5, -8);
+
+  /// On its short jaw, behind the strand's end on the new strand's side: on
+  /// the left of a lagging-strand enzyme, which is a leading one turned.
+  static const Offset _shortJaw = Offset(21, 13);
+
+  /// On the left bracket of a ligase on the lagging strand.
+  static const Offset _bracket = Offset(20.5, -6);
 
   /// The front of the CMG's N-terminal tier, on top of the ring: never lit
   /// by the ATP wave, which runs round the C-terminal tier below it.
   Offset get _cmgFace => _cmg.centre + const Offset(0, -2.6);
 
-  /// GINS and Cdc45, on the CMG's side.
-  Offset get _gins => _cmg.centre + const Offset(-40, -12);
-  Offset get _cdc45 => _cmg.centre + const Offset(-39, 16);
+  /// GINS and Cdc45, on the CMG's side, clear of its rings and of Pol ε
+  /// below them.
+  Offset get _gins => _cmg.centre + const Offset(-46, -26);
+  Offset get _cdc45 => _cmg.centre + const Offset(-46, -2);
+
+  /// Cdt1 beside the MCM ring it brings, from the CMG's centre.
+  static const Offset _cdt1 = Offset(45, 10);
 
   /// The front of a ring's top face, [angle] round from its right, turned
   /// with the ring about the DNA's axis.
@@ -1132,11 +1290,11 @@ class ReplicationStaging {
     )!;
   }
 
-  /// How far fragment [k]'s primer has come out of primase, 0 to 1. Primase
-  /// makes it inside itself; Pol α's DNA then carries it out, and its 5′
-  /// base is in sight once about 13 nucleotides are made.
+  /// How far the base fragment [k]'s primer is named by is made, 0 to 1:
+  /// the primer lies in primase's open groove, in sight from its first
+  /// nucleotides, and its fifth, the one drawn, is whole once six are made.
   double _primerOut(int k) => ReplicationGeometry.ease(
-    (ReplicationFrame.fivePrimeOf(k) - _f.tipOf(k) - 13) / 2,
+    (ReplicationFrame.fivePrimeOf(k) - _f.tipOf(k) - 5.5) / 2,
   );
 
   /// Fragment [k]'s DNA, halfway between its clamp and its RNA primer.
@@ -1240,7 +1398,7 @@ class ReplicationStaging {
       'overview-pol-epsilon',
       'Pol ε',
       p(lead + const Offset(-86, -72)),
-      p(_body(epsilon, const Offset(-22, 6))),
+      p(_on(epsilon, _longJaw)),
       SceneInk.ink,
       o * epsilon.opacity,
       names: SceneInk.polymerase,
@@ -1251,7 +1409,7 @@ class ReplicationStaging {
       p(lead + const Offset(-80, 29)),
       p(
         _ringFace(
-          _pcna('pcna-leading', _f.leadingTip - 16, leading: true),
+          _leadingClamp,
           radius: 20,
           height: 10,
           angle: math.pi * 0.8,
@@ -1265,7 +1423,7 @@ class ReplicationStaging {
       'overview-primase',
       'Primase · Pol α',
       p(Offset(156, primase.site.dy + 44)),
-      p(_body(primase, const Offset(17, 16))),
+      p(_on(primase, k == 0 ? _shortJaw : _longJaw)),
       SceneInk.primase,
       o * primase.opacity,
     );
@@ -1273,7 +1431,7 @@ class ReplicationStaging {
       'overview-pol-delta',
       'Pol δ',
       p(Offset(lag.dx - 75, math.min(510, lag.dy - 22))),
-      p(_body(delta, const Offset(-22, 6))),
+      p(_on(delta, _shortJaw)),
       SceneInk.ink,
       o * delta.opacity,
       names: SceneInk.polymerase,
@@ -1309,7 +1467,7 @@ class ReplicationStaging {
       'overview-ligase',
       'DNA ligase I',
       p(Offset(144, g.nick.dy - 36)),
-      p(_body(ligase, const Offset(-20, 6))),
+      p(_on(ligase, _bracket)),
       SceneInk.ligase,
       o * ligase.opacity,
     );
@@ -1327,6 +1485,53 @@ class ReplicationStaging {
       p(const Offset(180, 519)),
       SceneInk.quiet,
       joined,
+      size: 11,
+    );
+  }
+
+  /// The whole fork in the essentials tour's words, on its [stop]: what is
+  /// old and what is new, and no protein named. One duplex's two strands are
+  /// named, each where it lies on the inside of a full-width turn, so
+  /// neither line crosses the other strand.
+  void _plainOverviewWords(TourStop stop, double o) {
+    Offset p(Offset scene) => camera.project(scene);
+    final String c = stop.key;
+    // At the ends of the fork's drawing, as the full tour's own words are.
+    _text('parental', 'Parental DNA', const Offset(180, 4), SceneInk.ink, o,
+        size: 13);
+    _text('copy-1', 'Copy 1', const Offset(78, 583), SceneInk.ink, o,
+        size: 12.5);
+    _text('copy-2', 'Copy 2', const Offset(281, 583), SceneInk.ink, o,
+        size: 12.5);
+    // A turn of the leading duplex well behind Pol ε, chosen once for the
+    // stop: the names then ride down with it as the fork moves on.
+    final double fork = ReplicationFrame(stop.modelSecond).fork;
+    final double turn = ((fork - 75) / 38).roundToDouble() * 38;
+    final Offset fresh = p(g.daughter(turn, leading: true));
+    final Offset old = p(g.template(turn - 19, leading: true));
+    _callout(
+      '$c:new',
+      'New strand',
+      fresh + const Offset(30, -7),
+      fresh,
+      SceneInk.newDna,
+      o,
+    );
+    _callout(
+      '$c:old',
+      'Old strand',
+      old + const Offset(30, -7),
+      old,
+      SceneInk.quiet,
+      o,
+      names: SceneInk.parental,
+    );
+    _text(
+      '$c:both',
+      'One old + one new in each',
+      const Offset(180, 470),
+      SceneInk.quiet,
+      o * _eased(_s, 111.5, 112.5),
       size: 11,
     );
   }
@@ -1404,11 +1609,13 @@ class ReplicationStaging {
   static const String _primaseIs = 'makes the RNA–DNA primer';
   static const String _primerIs = '${GenomeReplication.rnaBases} nt';
 
-  void _closeUpWords(ReplicationChapter chapter, double alpha) {
+  void _closeUpWords(TourStop stop, double alpha) {
     if (alpha <= 0) {
       return;
     }
-    final String c = chapter.name;
+    final ReplicationChapter chapter = stop.view;
+    final String c = stop.key;
+    final bool plain = _plain;
     void label(
       String text,
       Offset at,
@@ -1455,14 +1662,18 @@ class ReplicationStaging {
         SceneInk.newDna,
         alpha * o * edge,
       );
-      _text(
-        '$c:direction-text',
-        '5′ → 3′',
-        p + const Offset(0, 34),
-        SceneInk.quiet,
-        alpha * o * edge,
-        size: 11,
-      );
+      // The essentials tour shows which way a strand grows, and leaves its
+      // ends' names to the full one.
+      if (!plain) {
+        _text(
+          '$c:direction-text',
+          '5′ → 3′',
+          p + const Offset(0, 34),
+          SceneInk.quiet,
+          alpha * o * edge,
+          size: 11,
+        );
+      }
     }
 
     const Offset below = Offset(24, 450);
@@ -1537,7 +1748,7 @@ class ReplicationStaging {
         label(
           'Cdt1',
           const Offset(246, 470),
-          cmg + const Offset(34, 10),
+          cmg + _cdt1,
           SceneInk.cdt1,
           _f.cdt1,
           'MCM chaperone',
@@ -1585,12 +1796,12 @@ class ReplicationStaging {
         break;
       case ReplicationChapter.helicase:
         label(
-          'CMG helicase',
+          plain ? 'Helicase' : 'CMG helicase',
           const Offset(220, 452),
           _cmgFace,
           SceneInk.helicase,
           1,
-          _cmgIs,
+          plain ? 'unzips the double helix' : _cmgIs,
         );
         // Below topoisomerase II, which waits at the top of this view.
         label(
@@ -1599,7 +1810,7 @@ class ReplicationStaging {
           g.template(_f.fork + 30, leading: false),
           SceneInk.quiet,
           1,
-          null,
+          plain ? 'the two old strands' : null,
           SceneInk.parental,
         );
       case ReplicationChapter.binding:
@@ -1614,7 +1825,7 @@ class ReplicationStaging {
         label(
           'Exposed template',
           above,
-          g.template(85, leading: false),
+          g.template(82, leading: false),
           SceneInk.quiet,
           1,
           null,
@@ -1668,20 +1879,22 @@ class ReplicationStaging {
         // Pol α lets the primer end go.
         final double done = ReplicationFrame.primerDoneAt(k);
         label(
-          'Primase · Pol α',
+          plain ? 'Primase' : 'Primase · Pol α',
           below,
-          _body(primase, const Offset(17, 16)),
+          // The second primer starts beside the CMG, which covers the jaw
+          // on its side: there the name lands on the other.
+          _on(primase, k == 0 ? _shortJaw : _longJaw),
           SceneInk.primase,
           _alone(primase.opacity) * (1 - _eased(_s, done - 0.4, done)),
-          _primaseIs,
+          plain ? 'makes the primer' : _primaseIs,
         );
         label(
-          'Pol δ',
+          plain ? 'DNA polymerase' : 'Pol δ',
           below,
-          _body(delta, const Offset(-22, 6)),
+          _on(delta, _shortJaw),
           SceneInk.ink,
           _alone(delta.opacity),
-          _deltaIs,
+          plain ? 'adds DNA to the primer' : _deltaIs,
           SceneInk.polymerase,
         );
         // RFC covers the primer while it brings the clamp: the name gives way
@@ -1693,7 +1906,7 @@ class ReplicationStaging {
           _primerSpot(k),
           SceneInk.rna,
           _primerShown(k) * _primerOut(k) * (1 - _loaderNear(k)),
-          _primerIs,
+          plain ? 'a short starter' : _primerIs,
         );
         final (
           double _,
@@ -1707,7 +1920,7 @@ class ReplicationStaging {
         // these words. RFC is below the clamp, on the face Pol δ binds next.
         final double landed = _eased(_s, arrived - 0.25, arrived + 0.2);
         final StagedRing? clamp = _clampOf(k);
-        if (clamp != null) {
+        if (clamp != null && !plain) {
           label(
             'PCNA',
             const Offset(255, 192),
@@ -1717,7 +1930,7 @@ class ReplicationStaging {
             _pcnaIs,
           );
         }
-        if (loader != null) {
+        if (loader != null && !plain) {
           label(
             'RFC',
             const Offset(255, 262),
@@ -1741,38 +1954,36 @@ class ReplicationStaging {
       case ReplicationChapter.leading:
         final _Enzyme epsilon = _epsilon;
         label(
-          'Pol ε',
+          plain ? 'DNA polymerase' : 'Pol ε',
           above,
-          _body(epsilon, const Offset(-22, 6)),
+          _on(epsilon, _longJaw),
           SceneInk.ink,
           1,
-          'leading-strand polymerase',
+          plain ? 'adds one base at a time' : 'leading-strand polymerase',
           SceneInk.polymerase,
         );
-        label(
-          'PCNA',
-          const Offset(236, 430),
-          _ringFace(
-            _pcna('pcna-leading', _f.leadingTip - 16, leading: true),
-            radius: 20,
-            height: 10,
-          ),
-          SceneInk.clamp,
-          1,
-          _pcnaIs,
-        );
+        if (!plain) {
+          label(
+            'PCNA',
+            const Offset(236, 430),
+            _ringFace(_leadingClamp, radius: 20, height: 10),
+            SceneInk.clamp,
+            1,
+            _pcnaIs,
+          );
+        }
         direction(g.leadingEnzyme, leading: true);
       case ReplicationChapter.lagging:
       case ReplicationChapter.fragments:
         final int k = chapter == ReplicationChapter.lagging ? 0 : 1;
         final _Enzyme delta = _delta(k);
         label(
-          'Pol δ',
+          plain ? 'DNA polymerase' : 'Pol δ',
           below,
-          _body(delta, const Offset(-22, 6)),
+          _on(delta, _shortJaw),
           SceneInk.ink,
           delta.opacity,
-          _deltaIs,
+          plain ? 'builds each fragment' : _deltaIs,
           SceneInk.polymerase,
         );
         // The second fragment starts nearer the fork, where the duplex
@@ -1783,10 +1994,12 @@ class ReplicationStaging {
           _fragmentSpot(k),
           SceneInk.newDna,
           1 - _loaderNear(k),
-          '${GenomeReplication.fragmentBases} nt',
+          plain
+              ? 'one short piece'
+              : '${GenomeReplication.fragmentBases} nt',
         );
         final StagedRing? clamp = _clampOf(k);
-        if (clamp != null) {
+        if (clamp != null && !plain) {
           label(
             'PCNA',
             const Offset(250, 200),
@@ -1816,7 +2029,7 @@ class ReplicationStaging {
         label(
           'Pol δ',
           above,
-          _body(delta, const Offset(-22, 6)),
+          _on(delta, _shortJaw),
           SceneInk.ink,
           1,
           _deltaIs,
@@ -1863,12 +2076,12 @@ class ReplicationStaging {
       case ReplicationChapter.ligase:
         final _Enzyme ligase = _ligase;
         label(
-          'DNA ligase I',
+          plain ? 'Ligase' : 'DNA ligase I',
           below,
-          _body(ligase, const Offset(-20, 6)),
+          _on(ligase, _bracket),
           SceneInk.ligase,
           ligase.opacity,
-          'seals the nick',
+          plain ? 'joins the pieces' : 'seals the nick',
         );
         // PCNA stays above the ligase until the nick is sealed, so the nick
         // is named from below, on the right, where only the ligase lies
@@ -1880,11 +2093,11 @@ class ReplicationStaging {
           g.nick,
           SceneInk.quiet,
           1 - _eased(_s, 109.5, 110),
-          'unsealed backbone',
+          plain ? 'a break to seal' : 'unsealed backbone',
           SceneInk.newDna,
         );
         label(
-          'Joined backbone',
+          plain ? 'Joined' : 'Joined backbone',
           right,
           g.nick,
           SceneInk.newDna,
@@ -1894,7 +2107,7 @@ class ReplicationStaging {
   }
 }
 
-/// Where an enzyme works ([site]), where it is drawn ([centre], which slides
+/// Where an enzyme works ([site]), where its body is drawn ([centre], which slides
 /// in and out), and how present it, its active site and its clamp are.
 @immutable
 class _Enzyme {
@@ -1902,11 +2115,15 @@ class _Enzyme {
     required this.site,
     required this.centre,
     required this.opacity,
+    this.angle = 0,
     this.working = 0,
     this.clamp = 0,
   });
   final Offset site;
   final Offset centre;
+
+  /// How its shape is turned to lie along its DNA, radians.
+  final double angle;
   final double opacity;
   final double working;
   final double clamp;

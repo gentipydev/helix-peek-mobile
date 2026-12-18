@@ -43,30 +43,51 @@ void main() {
         )..layout()).size,
       );
 
-  // A tall phone's scene, and a narrow one that shows only the design width.
-  for (final Size size in <Size>[const Size(376, 562), const Size(300, 562)]) {
-    test('close-up words keep clear of what they name at '
-        '${size.width.toInt()}×${size.height.toInt()}', () {
-      final List<String> faults = <String>[];
-      for (int step = 0; step <= ReplicationTimeline.durationSeconds * 4; step++) {
-        final String fault = _faultsAt(step / 4, size, measure);
-        if (fault.isNotEmpty) {
-          faults.add(fault);
+  // Both tours, on a tall phone's scene and on a narrow one that shows only
+  // the design width.
+  for (final ReplicationTour tour in ReplicationTour.values) {
+    for (final Size size in <Size>[
+      const Size(376, 562),
+      const Size(300, 562),
+    ]) {
+      test('${tour.name}: close-up words keep clear of what they name at '
+          '${size.width.toInt()}×${size.height.toInt()}', () {
+        // Each kind of fault once, with when it is first and last seen.
+        final Map<String, (double, double, int)> faults =
+            <String, (double, double, int)>{};
+        for (int step = 0; step <= tour.seconds * 4; step++) {
+          final double s = step / 4;
+          for (final String fault in _faultsAt(
+            ReplicationMoment(s, tour),
+            size,
+            measure,
+          )) {
+            final (double first, double _, int count) =
+                faults[fault] ?? (s, s, 0);
+            faults[fault] = (first, s, count + 1);
+          }
         }
-      }
-      expect(faults.take(12), isEmpty, reason: '${faults.length} moments');
-    });
+        expect(
+          <String>[
+            for (final MapEntry<String, (double, double, int)> fault
+                in faults.entries)
+              '${fault.key}: ${fault.value.$1}–${fault.value.$2} s, '
+                  '${fault.value.$3} moments',
+          ],
+          isEmpty,
+        );
+      });
+    }
   }
 }
 
-/// What a close-up label covers at playback second [s], as the painter
-/// lays the scene out on a canvas of [size].
-String _faultsAt(
-  double s,
+/// What a close-up label covers at [moment], as the painter lays the scene
+/// out on a canvas of [size].
+List<String> _faultsAt(
+  ReplicationMoment moment,
   Size size,
   Size Function(String, double, FontWeight) measure,
 ) {
-  final ReplicationMoment moment = ReplicationMoment(s);
   final ReplicationFrame frame = moment.frame;
   final ReplicationCamera camera = ReplicationCamera.at(moment);
   final double scale = math.min(size.width / 360, size.height / 600);
@@ -126,7 +147,9 @@ String _faultsAt(
     }
   }
 
-  // Each protein as the ellipse its body fills, without its soft rim.
+  // Each protein as an ellipse about its body: a flat shape fills its box
+  // to its rounded corners, so the ellipse is a little larger than the box
+  // holds.
   final List<(String, Offset, Offset)> proteins = <(String, Offset, Offset)>[];
   void protein(StagedItem item, Offset half, {bool turned = true}) {
     if (item.opacity < 0.4) return;
@@ -142,8 +165,8 @@ String _faultsAt(
 
   for (final StagedItem item in <StagedItem>[...stage.items, ...stage.rings]) {
     switch (item) {
-      case StagedMolecule(:final Size size):
-        protein(item, Offset(size.width, size.height) * 0.42);
+      case StagedMolecule(:final Offset half):
+        protein(item, half * 1.12);
       case StagedRing(:final RingKind kind):
         protein(item, _ring(kind));
       case StagedTopo():
@@ -226,7 +249,7 @@ String _faultsAt(
       faults.add('${arrow.key} on DNA');
     }
   }
-  return faults.isEmpty ? '' : '${s.toStringAsFixed(2)} s: ${faults.join(', ')}';
+  return faults;
 }
 
 /// How far [p] is from the segment [a]–[b].

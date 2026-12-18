@@ -11,6 +11,16 @@ class ReplicationGeometry {
     : _leading = frame.pieces(leading: true),
       _lagging = frame.pieces(leading: false);
 
+  /// [other]'s moment seen through another window: the same strands, which
+  /// are not worked out again.
+  ReplicationGeometry.like(
+    ReplicationGeometry other, {
+    required this.top,
+    required this.bottom,
+  }) : frame = other.frame,
+       _leading = other._leading,
+       _lagging = other._lagging;
+
   final ReplicationFrame frame;
   static const Size designSize = Size(360, 600);
   static const double pitch = 1.8;
@@ -110,6 +120,41 @@ class ReplicationGeometry {
           ? 1.0
           : ((inside - piece.replaced + 0.5 * width) / width).clamp(0.0, 1.0);
       best = math.max(best, grown);
+    }
+    return best;
+  }
+
+  /// Over how many nucleotides of a growing end's travel the next base is
+  /// seen on its way in, before it starts to pair.
+  static const double arrivalLead = 4;
+
+  /// How far the free nucleotide that becomes the new base at [index] has
+  /// come: 0 while it is out of sight, rising, ever more slowly, as the
+  /// strand's growing 3′ end closes on its place, and 1 once it is docked,
+  /// which is when it starts to pair ([presence] above 0). A strand's first
+  /// bases come in as the strand itself begins, over its first nucleotides,
+  /// so none is in mid-flight the moment a primer starts. A place another
+  /// piece already fills has no base to wait for; [presence] says so.
+  double arrival(double index, {required bool leading}) {
+    final double width = frame.growIn;
+    final double lead = arrivalLead * width;
+    double best = 0;
+    for (final DaughterPiece piece in piecesOn(leading: leading)) {
+      final double pastFivePrime = piece.threePrimeAtFrom
+          ? index - piece.to
+          : piece.from - index;
+      if (pastFivePrime > 0) {
+        continue;
+      }
+      final double ahead = -0.5 * width - piece.fromThreePrime(index);
+      if (ahead >= lead) {
+        continue;
+      }
+      final double begun = math.min(1, piece.length / width);
+      final double come = ahead <= 0
+          ? 1.0
+          : 1 - (ahead / lead) * (ahead / lead);
+      best = math.max(best, begun * come);
     }
     return best;
   }

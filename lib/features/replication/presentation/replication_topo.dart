@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -8,16 +7,17 @@ import 'replication_molecules.dart';
 /// Topoisomerase II lying along the DNA it cuts, after its structure: a
 /// dimer whose two monomers meet across the DNA gate. The G-segment runs
 /// through the gate; the N-gate, the ATPase domains' cavity, is on the left,
-/// and the C-gate on the right. Each monomer is recorded once per colour and
-/// drawn apart as the gate opens.
-class TopoisomerasePictures {
-  final Map<(Color, bool), ui.Picture> _pictures = <(Color, bool), ui.Picture>{};
-
+/// and the C-gate on the right. Each monomer's outline is made once; the two
+/// are drawn flat, as every protein here is, and apart as the gate opens.
+class TopoisomeraseShape {
   /// Design size of the whole dimer.
   static const Size size = Size(84, 64);
 
-  // The cut face through the DNA gate, just wide enough to show the
-  // G-segment inside.
+  /// How far its walls show under its faces.
+  static const double depth = 4;
+
+  // The cut through the DNA gate, just wide enough to show the G-segment
+  // inside.
   static final Path _pore = Path()
     ..moveTo(-10, -60)
     ..cubicTo(-12, -30, -10.5, -14, -11.5, 0)
@@ -27,6 +27,12 @@ class TopoisomerasePictures {
     ..cubicTo(10.5, -14, 12, -30, 10, -60)
     ..close();
 
+  static final Path _upper = _monomer(true);
+  static final Path _lower = _monomer(false);
+  static final Paint _fill = Paint();
+
+  /// [turned] says the canvas is the lower fork's, turned half way round,
+  /// so the walls are hung the other way to fall down the screen.
   void draw(
     Canvas canvas,
     Offset centre, {
@@ -36,53 +42,46 @@ class TopoisomerasePictures {
     double gate = 0,
     double sites = 0,
     double opacity = 1,
+    bool turned = false,
   }) {
     if (opacity <= 0) {
       return;
     }
     canvas.save();
     canvas.translate(centre.dx, centre.dy);
-    canvas.scale(size.width / 100, size.height / 76);
+    final double scale = size.width / 100;
+    canvas.scale(scale, size.height / 76);
     if (opacity < 1) {
       canvas.saveLayer(
-        const Rect.fromLTWH(-62, -60, 124, 120),
+        const Rect.fromLTWH(-62, -66, 124, 132),
         Paint()..color = Colors.black.withValues(alpha: opacity),
       );
     }
-    // The gate opens the two monomers apart across the cut G-segment.
+    final Offset down = Offset(0, (turned ? -depth : depth) / scale);
+    // The gate opens the two monomers apart across the cut G-segment. The
+    // one higher on the screen first: the other's face is over its walls.
     final double apart = 7 * gate;
-    for (final bool top in <bool>[true, false]) {
-      final ui.Picture picture = _pictures.putIfAbsent(
-        (top ? upper : lower, top),
-        () => _record(top ? upper : lower, top),
-      );
+    for (final bool top in turned ? <bool>[false, true] : <bool>[true, false]) {
       canvas.save();
       canvas.translate(0, top ? -apart : apart);
-      canvas.drawPicture(picture);
+      ReplicationMolecules.paintFlat(
+        canvas,
+        top ? _upper : _lower,
+        top ? upper : lower,
+        down: down,
+      );
       // The active-site tyrosine beside the G-segment, which holds the cut
-      // end while the gate is open.
-      final Offset tyrosine = Offset(top ? -8.5 : 8.5, top ? -4 : 4);
+      // end while the gate is open: dark at rest, lit while it works.
       canvas.drawCircle(
-        tyrosine,
+        Offset(top ? -8.5 : 8.5, top ? -4 : 4),
         2.2 + 1.2 * sites,
-        Paint()
+        _fill
           ..color = Color.lerp(
             Color.lerp(site, Colors.black, 0.55)!,
             Color.lerp(site, Colors.white, 0.2)!,
             sites,
           )!,
       );
-      if (sites > 0) {
-        canvas.drawCircle(
-          tyrosine,
-          9,
-          Paint()
-            ..shader = ui.Gradient.radial(tyrosine, 9, <Color>[
-              site.withValues(alpha: 0.45 * sites),
-              site.withValues(alpha: 0),
-            ]),
-        );
-      }
       canvas.restore();
     }
     if (opacity < 1) {
@@ -91,11 +90,31 @@ class TopoisomerasePictures {
     canvas.restore();
   }
 
-  /// One monomer: the upper (y < 0) or the lower, lit from the top left
-  /// either way.
-  static ui.Picture _record(Color color, bool top) {
-    final ui.PictureRecorder recorder = ui.PictureRecorder();
-    final Canvas canvas = Canvas(recorder);
+  /// A lobe of a monomer's outline: a ring of points a little uneven, as a
+  /// folded domain is, joined smoothly.
+  static Path _lobe(Offset centre, double radius, math.Random random) {
+    const int points = 9;
+    final List<Offset> edge = <Offset>[
+      for (int i = 0; i < points; i++)
+        centre +
+            Offset(
+                  math.cos(i * math.pi * 2 / points),
+                  math.sin(i * math.pi * 2 / points),
+                ) *
+                radius *
+                (0.78 + random.nextDouble() * 0.3),
+    ];
+    final Offset start = (edge.first + edge.last) / 2;
+    final Path path = Path()..moveTo(start.dx, start.dy);
+    for (int i = 0; i < points; i++) {
+      final Offset next = (edge[i] + edge[(i + 1) % points]) / 2;
+      path.quadraticBezierTo(edge[i].dx, edge[i].dy, next.dx, next.dy);
+    }
+    return path..close();
+  }
+
+  /// One monomer: the upper (y < 0) or the lower.
+  static Path _monomer(bool top) {
     final math.Random random = math.Random(top ? 71 : 73);
     final double s = top ? -1 : 1;
     // N-terminal ATPase domains (left), the core over the DNA gate, and the
@@ -120,7 +139,7 @@ class TopoisomerasePictures {
       shell = Path.combine(
         PathOperation.union,
         shell,
-        ReplicationMolecules.lobe(at, radius, random),
+        _lobe(at, radius, random),
       );
     }
     // Only this monomer's side of the interface, then the N-gate and C-gate
@@ -144,15 +163,6 @@ class TopoisomerasePictures {
         Path()..addOval(Rect.fromCircle(center: at, radius: radius)),
       );
     }
-    shell = Path.combine(PathOperation.difference, shell, _pore);
-    ReplicationMolecules.paintFolded(canvas, shell, color, random, pore: _pore);
-    return recorder.endRecording();
-  }
-
-  void dispose() {
-    for (final ui.Picture picture in _pictures.values) {
-      picture.dispose();
-    }
-    _pictures.clear();
+    return Path.combine(PathOperation.difference, shell, _pore);
   }
 }

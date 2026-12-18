@@ -7,16 +7,34 @@ import 'package:helixpeek/features/replication/presentation/replication_staging.
 
 /// Flicker is a thing that jumps, blinks or kinks from one frame to the next.
 /// The scene is a pure function of time, so every frame at 60 fps can be
-/// staged and compared with its neighbours without drawing a pixel.
+/// staged and compared with its neighbours without drawing a pixel. Both
+/// tours are walked. The essentials tour leaves stretches of the model out,
+/// and may only do so behind a dissolve: while the scene is all but gone,
+/// what is under it is free to be elsewhere.
 void main() {
-  const double fps = 60;
-  final int frames = (ReplicationTimeline.durationSeconds * fps).round();
+  for (final ReplicationTour tour in ReplicationTour.values) {
+    _walk(tour);
+  }
+}
 
-  ReplicationMoment momentAt(int frame) => ReplicationMoment(frame / fps);
+const double fps = 60;
 
-  /// Every keyed thing on the stage, as its screen position and opacity.
+void _walk(ReplicationTour tour) {
+  final String name = tour.name;
+
+  final int frames = (tour.seconds * fps).round();
+
+  ReplicationMoment momentAt(int frame) => ReplicationMoment(frame / fps, tour);
+
+  /// Whether the scene is behind a dissolve at [frame]: all but gone, as it
+  /// is for the frames either side of a cut, where the model jumps unseen.
+  bool veiled(int frame) => momentAt(frame).shown < 0.02;
+
+  /// Every keyed thing on the stage, as its screen position and how much of
+  /// it shows: its own opacity, through the dissolve where there is one.
   Map<String, (Offset, double)> stageAt(int frame) {
     final ReplicationMoment moment = momentAt(frame);
+    final double shown = moment.shown;
     final ReplicationCamera camera = ReplicationCamera.at(moment);
     // No culling to a viewport: a thing leaving the frame is not a pop.
     final ReplicationGeometry g = ReplicationGeometry(
@@ -27,21 +45,21 @@ void main() {
     final ReplicationStaging stage = ReplicationStaging(moment, g, camera);
     return <String, (Offset, double)>{
       for (final StagedItem item in stage.items)
-        'item:${item.key}': (camera.project(item.centre), item.opacity),
+        'item:${item.key}': (camera.project(item.centre), item.opacity * shown),
       for (final StagedRing ring in stage.rings)
-        'ring:${ring.key}': (camera.project(ring.centre), ring.opacity),
+        'ring:${ring.key}': (camera.project(ring.centre), ring.opacity * shown),
       for (final StagedLabel label in stage.labels)
-        'label:${label.key}': (label.target ?? label.at, label.opacity),
+        'label:${label.key}': (label.target ?? label.at, label.opacity * shown),
       for (final StagedArrow arrow in stage.arrows)
-        'arrow:${arrow.key}': (arrow.from, arrow.opacity),
+        'arrow:${arrow.key}': (arrow.from, arrow.opacity * shown),
       for (final StagedFlap flap in stage.flaps)
-        'flap:${flap.key}': (camera.project(flap.base), flap.opacity),
+        'flap:${flap.key}': (camera.project(flap.base), flap.opacity * shown),
       for (final StagedNick nick in stage.nicks)
-        'nick:${nick.key}': (camera.project(nick.centre), nick.opacity),
+        'nick:${nick.key}': (camera.project(nick.centre), nick.opacity * shown),
     };
   }
 
-  test('nothing on the stage jumps, and nothing appears or goes at once', () {
+  test('$name: nothing on the stage jumps, and nothing appears or goes at once', () {
     Map<String, (Offset, double)> twoBack = stageAt(0);
     Map<String, (Offset, double)> oneBack = stageAt(1);
     final List<String> faults = <String>[];
@@ -63,7 +81,8 @@ void main() {
           );
         }
         final (Offset, double)? earlier = twoBack[entry.key];
-        if (earlier != null) {
+        // Across a cut a thing may be somewhere else: nothing of it shows.
+        if (earlier != null && !veiled(frame - 1)) {
           final double jerk = (p - previous.$1 * 2 + earlier.$1).distance;
           if (jerk > 1.5) {
             faults.add('$at: ${entry.key} jumps (${jerk.toStringAsFixed(2)})');
@@ -84,7 +103,7 @@ void main() {
     expect(faults, isEmpty, reason: faults.join('\n'));
   });
 
-  test('the template bends smoothly where fragments start, end and join', () {
+  test('$name: the template bends smoothly where fragments start, end and join', () {
     for (int frame = 0; frame <= frames; frame += 30) {
       final ReplicationMoment moment = momentAt(frame);
       final ReplicationGeometry g = ReplicationGeometry(moment.frame);
@@ -124,13 +143,14 @@ void main() {
     }
   });
 
-  test('synthesis fronts and the model clock never lurch', () {
+  test('$name: synthesis fronts and the model clock never lurch', () {
     double second(double Function(double) f, double t, double h) =>
         f(t + h) - 2 * f(t) + f(t - h);
     const double h = 1 / fps;
     for (int frame = 1; frame < frames; frame++) {
+      if (veiled(frame)) continue;
       final double t = frame / fps;
-      double model(double s) => ReplicationMoment(s).frame.seconds;
+      double model(double s) => ReplicationMoment(s, tour).frame.seconds;
       expect(second(model, t, h).abs(), lessThan(1e-3), reason: '$t s');
       for (final double Function(ReplicationFrame) front
           in <double Function(ReplicationFrame)>[
@@ -141,7 +161,7 @@ void main() {
             (ReplicationFrame f) => f.replacedBases,
           ]) {
         final double jerk = second(
-          (double s) => front(ReplicationMoment(s).frame),
+          (double s) => front(ReplicationMoment(s, tour).frame),
           t,
           h,
         ).abs();
@@ -150,10 +170,11 @@ void main() {
     }
   });
 
-  test('the camera moves without a jolt', () {
+  test('$name: the camera moves without a jolt', () {
     ReplicationCamera cameraAt(int frame) =>
         ReplicationCamera.at(momentAt(frame));
     for (int frame = 1; frame < frames; frame++) {
+      if (veiled(frame)) continue;
       final ReplicationCamera a = cameraAt(frame - 1);
       final ReplicationCamera b = cameraAt(frame);
       final ReplicationCamera c = cameraAt(frame + 1);
@@ -172,8 +193,9 @@ void main() {
     }
   });
 
-  test('a new base grows in, and its colour changes gradually', () {
+  test('$name: a new base comes in, and its colour changes gradually', () {
     for (int frame = 0; frame < frames; frame++) {
+      if (veiled(frame) || veiled(frame + 1)) continue;
       final ReplicationGeometry a = ReplicationGeometry(momentAt(frame).frame);
       final ReplicationGeometry b = ReplicationGeometry(
         momentAt(frame + 1).frame,
@@ -187,6 +209,14 @@ void main() {
                 .abs(),
             lessThan(0.1),
             reason: '${frame / fps} s, base $i',
+          );
+          // A base on its way in comes steadily, too.
+          expect(
+            (b.arrival(index, leading: leading) -
+                    a.arrival(index, leading: leading))
+                .abs(),
+            lessThan(0.1),
+            reason: '${frame / fps} s, base $i arriving',
           );
           // Colour shows only where a base is: hold what is seen of each.
           double rna(ReplicationGeometry g) =>
@@ -207,6 +237,32 @@ void main() {
           );
         }
       }
+    }
+  });
+
+  test('$name: the model jumps only behind a dissolve, which is gradual', () {
+    for (final TourStop stop in tour.stops) {
+      if (!stop.cut) continue;
+      expect(ReplicationMoment(stop.second, tour).shown, 0, reason: stop.key);
+      // The story picks up later in the model, never earlier.
+      expect(
+        stop.modelSecond,
+        greaterThan(
+          ReplicationMoment(stop.second - 1 / fps, tour).frame.seconds,
+        ),
+        reason: stop.key,
+      );
+    }
+    for (int frame = 1; frame <= frames; frame++) {
+      expect(
+        (momentAt(frame).shown - momentAt(frame - 1).shown).abs(),
+        lessThan(0.08),
+        reason: '${frame / fps} s',
+      );
+    }
+    // The full tour never cuts: every frame of it is whole.
+    if (tour == ReplicationTour.full) {
+      expect(tour.stops.any((TourStop stop) => stop.cut), isFalse);
     }
   });
 }

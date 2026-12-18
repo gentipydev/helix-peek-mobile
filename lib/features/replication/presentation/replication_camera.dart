@@ -4,9 +4,11 @@ import '../domain/genome_replication.dart';
 import '../domain/replication_tour.dart';
 import 'replication_geometry.dart';
 
-/// A camera on the same deterministic clock as synthesis. Each chapter begins
-/// with its target in view; the previous chapter's last 2.5 seconds ease into it.
-/// Pausing freezes the camera too, and seeking needs no accumulated history.
+/// A camera on the same deterministic clock as synthesis. Each stop of a tour
+/// begins with its target in view; the last 2.5 seconds of the stop before
+/// ease into it, unless the tour cuts there: then the camera holds, and the
+/// scene dissolves. Stops that share a view are one hold. Pausing freezes
+/// the camera too, and seeking needs no accumulated history.
 class ReplicationCamera {
   const ReplicationCamera(this.centre, this.zoom);
 
@@ -38,10 +40,11 @@ class ReplicationCamera {
     );
   }
 
+  /// The view of [chapter], [since] seconds after the tour came to it.
   static ReplicationCamera forChapter(
     ReplicationChapter chapter,
     ReplicationGeometry g, {
-    double seconds = 0,
+    double since = 0,
   }) => switch (chapter) {
     ReplicationChapter.origin => ReplicationCamera(
       Offset(180, g.yOf(GenomeReplication.origin)),
@@ -61,11 +64,7 @@ class ReplicationCamera {
     ReplicationChapter.result => _between(
       overview,
       bubble(g),
-      ReplicationFrame.eased(
-        seconds,
-        chapter.second + 2,
-        chapter.second + 9,
-      ),
+      ReplicationFrame.eased(since, 2, 9),
     ),
     ReplicationChapter.helicase => ReplicationCamera(
       Offset(174, g.forkY + 10),
@@ -131,26 +130,25 @@ class ReplicationCamera {
     bool reducedMotion,
   ) {
     final ReplicationGeometry g = ReplicationGeometry(moment.frame);
-    final ReplicationChapter chapter = moment.chapter;
+    final ReplicationTour tour = moment.tour;
+    final List<TourStop> stops = tour.stops;
+    final (int first, int last) = tour.runOf(moment.stopIndex);
     final ReplicationCamera from = forChapter(
-      chapter,
+      stops[first].view,
       g,
-      seconds: reducedMotion ? chapter.second : moment.seconds,
+      since: reducedMotion ? 0 : moment.seconds - stops[first].second,
     );
-    if (reducedMotion || chapter == ReplicationChapter.values.last) return from;
-    final ReplicationChapter next =
-        ReplicationChapter.values[chapter.index + 1];
+    if (reducedMotion || last + 1 >= stops.length || stops[last + 1].cut) {
+      return from;
+    }
+    final TourStop next = stops[last + 1];
     final double t = ReplicationFrame.progress(
       moment.seconds,
       next.second - transitionSeconds,
       next.second,
     );
     if (t == 0) return from;
-    final ReplicationCamera to = forChapter(
-      next,
-      g,
-      seconds: moment.seconds,
-    );
+    final ReplicationCamera to = forChapter(next.view, g);
     final double eased = t * t * t * (10 + t * (-15 + t * 6));
     return ReplicationCamera(
       Offset.lerp(from.centre, to.centre, eased)!,

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../shared/anatomy/sequence_scrubber.dart';
 import '../../../shared/motion/timeline_controller.dart';
@@ -10,12 +11,22 @@ import '../../../shared/motion/transport_bar.dart';
 import '../domain/replication_tour.dart';
 import 'replication_inks.dart';
 import 'replication_molecules.dart';
+import 'replication_proteins.dart';
 import 'replication_scene.dart';
 
 /// A local, immediately playable view of genome replication. No catalog, gene
 /// record or network request is needed to enter the animation.
+///
+/// It opens on the essentials tour, about a minute; the full one is a tap
+/// away, on the same model at the same moment.
 class ReplicationScreen extends StatefulWidget {
-  const ReplicationScreen({super.key});
+  const ReplicationScreen({
+    this.tour = ReplicationTour.essentials,
+    super.key,
+  });
+
+  /// The tour it opens on.
+  final ReplicationTour tour;
 
   static const Duration beat = Duration(seconds: 1);
 
@@ -25,12 +36,11 @@ class ReplicationScreen extends StatefulWidget {
 
 class _ReplicationScreenState extends State<ReplicationScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver {
-  static const ReplicationTimeline _timeline = ReplicationTimeline();
-  late final TimelineController _controller = TimelineController(
-    vsync: this,
-    timeline: _timeline,
-    beat: ReplicationScreen.beat,
-  );
+  late ReplicationTour _tour = widget.tour;
+  late TimelineController _controller = _controllerFor(_tour)
+    ..addListener(_moved);
+  ReplicationTimeline get _timeline => ReplicationTimeline(_tour);
+
   // Switching between the whole fork and the guided close-ups glides rather
   // than cuts; with reduced motion it cuts.
   late final AnimationController _follow = AnimationController(
@@ -43,6 +53,41 @@ class _ReplicationScreenState extends State<ReplicationScreen>
   bool _followCamera = true;
   bool _resumeOnForeground = false;
 
+  // What changes a few times a tour, not every frame: only what reads one
+  // of these is rebuilt when it does.
+  late final ValueNotifier<ReplicationMoment> _said =
+      ValueNotifier<ReplicationMoment>(_timeline.stateAt(0));
+  final ValueNotifier<bool> _ended = ValueNotifier<bool>(false);
+
+  /// The protein tapped, where on the canvas, and at which moment.
+  ({ProteinHit hit, bool low, double t})? _picked;
+  bool _resumeAfterPick = false;
+
+  TimelineController _controllerFor(ReplicationTour tour) => TimelineController(
+    vsync: this,
+    timeline: ReplicationTimeline(tour),
+    beat: ReplicationScreen.beat,
+  );
+
+  /// The clock moved, or stopped or started.
+  void _moved() {
+    final TimelineController c = _controller;
+    final ReplicationMoment now = _timeline.stateAt(c.t);
+    final ReplicationMoment said = _said.value;
+    if (said.tour != now.tour ||
+        said.stopIndex != now.stopIndex ||
+        said.caption != now.caption) {
+      _said.value = now;
+    }
+    _ended.value = c.atEnd;
+    // A protein's card belongs to the frame it was tapped on.
+    final ({ProteinHit hit, bool low, double t})? picked = _picked;
+    if (picked != null && (c.isPlaying || c.t != picked.t)) {
+      _resumeAfterPick = false;
+      setState(() => _picked = null);
+    }
+  }
+
   void _toggleFollow() {
     setState(() => _followCamera = !_followCamera);
     final double target = _followCamera ? 1 : 0;
@@ -51,6 +96,83 @@ class _ReplicationScreenState extends State<ReplicationScreen>
     } else {
       _follow.animateTo(target, curve: Curves.linear);
     }
+  }
+
+  /// Changes to [tour] at the moment of the model on screen, or at the
+  /// start of what [tour] shows next where it leaves that moment out. From
+  /// a tour's end, or to [restart], the other is played from its start.
+  void _show(ReplicationTour tour, {bool restart = false}) {
+    if (tour == _tour && !restart) return;
+    final TimelineController old = _controller;
+    final bool fromStart = restart || old.atEnd;
+    final bool play =
+        !old.reducedMotion && (old.isPlaying || fromStart);
+    final double second = fromStart
+        ? 0
+        : tour.secondAt(_timeline.stateAt(old.t).frame.seconds);
+    old
+      ..removeListener(_moved)
+      ..pause();
+    final TimelineController next = _controllerFor(tour)
+      ..reducedMotion = old.reducedMotion
+      ..speed = old.speed
+      ..seek(second / tour.seconds);
+    setState(() {
+      _tour = tour;
+      _picked = null;
+      _resumeAfterPick = false;
+      _controller = next..addListener(_moved);
+    });
+    _moved();
+    if (play) _controller.play();
+    // Once the bar and the scrubber have let go of it.
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  void _replay() {
+    if (_controller.reducedMotion) {
+      _controller.reset();
+    } else {
+      _controller
+        ..seek(0)
+        ..play();
+    }
+  }
+
+  /// A tap on the scene: on a protein it holds the frame and says what the
+  /// protein is; anywhere else it puts the card away and plays on, if the
+  /// tap on the protein is what stopped it.
+  void _tapScene(Offset position, Size size) {
+    final ProteinHit? hit = SceneLayout.at(
+      _timeline.stateAt(_controller.t),
+      size,
+      blend: _follow.value,
+      showLabels: _labels,
+      reducedMotion: MediaQuery.disableAnimationsOf(context),
+    ).proteinAt(position);
+    if (hit != null) {
+      if (_picked == null) _resumeAfterPick = _controller.isPlaying;
+      _controller.pause();
+      setState(
+        () => _picked = (
+          hit: hit,
+          low: hit.bounds.center.dy > size.height / 2,
+          t: _controller.t,
+        ),
+      );
+    } else {
+      _unpick();
+    }
+  }
+
+  /// Puts a protein's card away, and plays on if the tap that brought it
+  /// up is what stopped the tour.
+  void _unpick() {
+    if (_picked == null) return;
+    final bool resume = _resumeAfterPick && !_controller.reducedMotion;
+    _resumeAfterPick = false;
+    setState(() => _picked = null);
+    if (resume) _controller.play();
   }
 
   @override
@@ -79,9 +201,13 @@ class _ReplicationScreenState extends State<ReplicationScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _controller.dispose();
+    _controller
+      ..removeListener(_moved)
+      ..dispose();
     _follow.dispose();
     _molecules.dispose();
+    _said.dispose();
+    _ended.dispose();
     super.dispose();
   }
 
@@ -97,12 +223,53 @@ class _ReplicationScreenState extends State<ReplicationScreen>
     if (mounted && resume && !_controller.reducedMotion) _controller.play();
   }
 
+  // The caption's box is as tall as the tour's tallest caption at this
+  // width, so the scene keeps its size from one caption to the next.
+  ({ReplicationTour tour, double width, TextScaler scaler, double height})?
+  _captionBox;
+
+  double _captionHeight(double width, TextStyle style, TextScaler scaler) {
+    final ({
+      ReplicationTour tour,
+      double width,
+      TextScaler scaler,
+      double height,
+    })?
+    box = _captionBox;
+    if (box != null &&
+        box.tour == _tour &&
+        box.width == width &&
+        box.scaler == scaler) {
+      return box.height;
+    }
+    double height = 0;
+    final Set<String> captions = <String>{
+      // Every caption a tour has, each met within a quarter second.
+      for (double s = 0; s <= _tour.seconds; s += 0.25)
+        ReplicationMoment(s, _tour).caption,
+    };
+    for (final String caption in captions) {
+      final TextPainter painter = TextPainter(
+        text: TextSpan(text: caption, style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+      )..layout(maxWidth: width);
+      height = math.max(height, painter.height);
+      painter.dispose();
+    }
+    _captionBox = (tour: _tour, width: width, scaler: scaler, height: height);
+    return height;
+  }
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme colors = theme.colorScheme;
     final ReplicationInks inks = ReplicationInks.of(context);
-    final double textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final TextScaler scaler = MediaQuery.textScalerOf(context);
+    final double textScale = scaler.scale(14) / 14;
+    final bool reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final ReplicationTimeline timeline = _timeline;
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: math.max(kToolbarHeight, 44 * textScale),
@@ -142,11 +309,19 @@ class _ReplicationScreenState extends State<ReplicationScreen>
         top: false,
         child: LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
-            // Let the scene take the space recovered from the old header,
-            // horizontal slider and long captions. Small screens still scroll.
+            final double width = math.min(constraints.maxWidth, 620);
+            final double captionHeight = math.max(
+              42 * textScale,
+              _captionHeight(width - 40, theme.textTheme.bodyMedium!, scaler),
+            );
+            // The scene takes what the tours' names, the key, the caption
+            // and the player leave. Small screens still scroll.
             final double canvasHeight = math.max(
               320,
-              constraints.maxHeight - 164 - math.max(0, textScale - 1) * 140,
+              constraints.maxHeight -
+                  166 -
+                  captionHeight -
+                  math.max(0, textScale - 1) * 140,
             );
             return SingleChildScrollView(
               key: const ValueKey<String>('replication-scroll'),
@@ -156,77 +331,147 @@ class _ReplicationScreenState extends State<ReplicationScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
+                      Padding(
+                        padding: const EdgeInsets.only(left: 20, right: 8),
+                        // Side by side where they fit; under each other at
+                        // a large text size.
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            _TourTabs(tour: _tour, onChosen: _show),
+                            TextButton.icon(
+                              onPressed: _toggleFollow,
+                              icon: Icon(
+                                _followCamera
+                                    ? Icons.zoom_out_map_rounded
+                                    : Icons.center_focus_strong_rounded,
+                                size: 16,
+                              ),
+                              label: Text(
+                                _followCamera ? 'Whole fork' : 'Follow steps',
+                              ),
+                              style: TextButton.styleFrom(
+                                foregroundColor: colors.onSurfaceVariant,
+                                textStyle: theme.textTheme.labelSmall,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                       SizedBox(
                         height: canvasHeight,
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
                             Expanded(
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: <Widget>[
-                                  AnimatedBuilder(
-                                    animation: _controller,
-                                    builder:
-                                        (BuildContext context, Widget? child) =>
-                                            Semantics(
-                                              label: _timeline
-                                                  .stateAt(_controller.t)
-                                                  .description,
-                                              image: true,
-                                              child: child,
-                                            ),
-                                    child: RepaintBoundary(
-                                      child: CustomPaint(
-                                        key: const ValueKey<String>(
-                                          'replication-canvas',
-                                        ),
-                                        size: Size.infinite,
-                                        painter: ReplicationScene(
-                                          timeline: _timeline,
-                                          at: () => _controller.t,
-                                          molecules: _molecules,
-                                          inks: inks,
-                                          showLabels: _labels,
-                                          followCamera: _followCamera,
-                                          followBlend: () => _follow.value,
-                                          reducedMotion:
-                                              MediaQuery.disableAnimationsOf(
-                                                context,
+                              child: LayoutBuilder(
+                                builder:
+                                    (
+                                      BuildContext context,
+                                      BoxConstraints scene,
+                                    ) => Stack(
+                                      fit: StackFit.expand,
+                                      children: <Widget>[
+                                        GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTapUp: (TapUpDetails tap) =>
+                                              _tapScene(
+                                                tap.localPosition,
+                                                scene.biggest,
                                               ),
-                                          repaint: Listenable.merge(
-                                            <Listenable>[_controller, _follow],
-                                          ),
+                                          child:
+                                              ValueListenableBuilder<
+                                                ReplicationMoment
+                                              >(
+                                                valueListenable: _said,
+                                                builder:
+                                                    (
+                                                      BuildContext context,
+                                                      ReplicationMoment said,
+                                                      Widget? child,
+                                                    ) => Semantics(
+                                                      label: said.description,
+                                                      image: true,
+                                                      child: child,
+                                                    ),
+                                                child: RepaintBoundary(
+                                                  child: CustomPaint(
+                                                    key: const ValueKey<String>(
+                                                      'replication-canvas',
+                                                    ),
+                                                    size: Size.infinite,
+                                                    painter: ReplicationScene(
+                                                      timeline: timeline,
+                                                      at: () => _controller.t,
+                                                      molecules: _molecules,
+                                                      inks: inks,
+                                                      showLabels: _labels,
+                                                      followCamera:
+                                                          _followCamera,
+                                                      followBlend: () =>
+                                                          _follow.value,
+                                                      reducedMotion:
+                                                          reducedMotion,
+                                                      repaint:
+                                                          Listenable.merge(
+                                                            <Listenable>[
+                                                              _controller,
+                                                              _follow,
+                                                            ],
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
                                         ),
-                                      ),
+                                        if (_picked case final picked?)
+                                          Align(
+                                            alignment: picked.low
+                                                ? Alignment.topCenter
+                                                : Alignment.bottomCenter,
+                                            // A tap on the card is a tap
+                                            // elsewhere, too.
+                                            child: GestureDetector(
+                                              onTap: _unpick,
+                                              child: _ProteinCard(
+                                                picked.hit.protein,
+                                                inks,
+                                              ),
+                                            ),
+                                          ),
+                                        ValueListenableBuilder<bool>(
+                                          valueListenable: _ended,
+                                          builder:
+                                              (
+                                                BuildContext context,
+                                                bool ended,
+                                                Widget? child,
+                                              ) => ended && _picked == null
+                                              ? Align(
+                                                  alignment:
+                                                      Alignment.bottomCenter,
+                                                  child: _Recap(
+                                                    other:
+                                                        _tour ==
+                                                            ReplicationTour
+                                                                .essentials
+                                                        ? ReplicationTour.full
+                                                        : ReplicationTour
+                                                              .essentials,
+                                                    onReplay: _replay,
+                                                    onOther: (
+                                                      ReplicationTour tour,
+                                                    ) => _show(
+                                                      tour,
+                                                      restart: true,
+                                                    ),
+                                                  ),
+                                                )
+                                              : const SizedBox.shrink(),
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                  Positioned(
-                                    top: 0,
-                                    left: 4,
-                                    child: TextButton.icon(
-                                      onPressed: _toggleFollow,
-                                      icon: Icon(
-                                        _followCamera
-                                            ? Icons.zoom_out_map_rounded
-                                            : Icons.center_focus_strong_rounded,
-                                        size: 16,
-                                      ),
-                                      label: Text(
-                                        _followCamera
-                                            ? 'Whole fork'
-                                            : 'Follow steps',
-                                      ),
-                                      style: TextButton.styleFrom(
-                                        backgroundColor: colors.surface
-                                            .withValues(alpha: 0.92),
-                                        foregroundColor:
-                                            colors.onSurfaceVariant,
-                                        textStyle: theme.textTheme.labelSmall,
-                                      ),
-                                    ),
-                                  ),
-                                ],
                               ),
                             ),
                             SizedBox(
@@ -235,11 +480,11 @@ class _ReplicationScreenState extends State<ReplicationScreen>
                                 key: const ValueKey<String>('replication-seek'),
                                 controller: _controller,
                                 landmarks: <(double, String)>[
-                                  for (final mark in _timeline.phases)
+                                  for (final mark in timeline.phases)
                                     (mark.t, mark.name),
                                 ],
                                 labelAt: (double t) =>
-                                    '${(t * _timeline.beats).round()} / ${_timeline.beats} s',
+                                    '${(t * timeline.beats).round()} / ${timeline.beats} s',
                               ),
                             ),
                           ],
@@ -258,24 +503,26 @@ class _ReplicationScreenState extends State<ReplicationScreen>
                           ],
                         ),
                       ),
-                      AnimatedBuilder(
-                        animation: _controller,
-                        builder: (BuildContext context, Widget? child) =>
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  minHeight: 42 * textScale,
-                                ),
-                                child: Text(
-                                  _timeline.stateAt(_controller.t).caption,
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minHeight: captionHeight),
+                          child: ValueListenableBuilder<ReplicationMoment>(
+                            valueListenable: _said,
+                            builder:
+                                (
+                                  BuildContext context,
+                                  ReplicationMoment said,
+                                  Widget? child,
+                                ) => Text(
+                                  said.caption,
                                   key: const ValueKey<String>(
                                     'replication-caption',
                                   ),
                                   style: theme.textTheme.bodyMedium,
                                 ),
-                              ),
-                            ),
+                          ),
+                        ),
                       ),
                       TransportBar(
                         controller: _controller,
@@ -288,6 +535,235 @@ class _ReplicationScreenState extends State<ReplicationScreen>
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// The two tours by name: the chosen one bright over an accent line, as the
+/// search names its two lists.
+class _TourTabs extends StatelessWidget {
+  const _TourTabs({required this.tour, required this.onChosen});
+
+  final ReplicationTour tour;
+  final ValueChanged<ReplicationTour> onChosen;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    // Side by side; one under the other where a large text size leaves no
+    // room for both, never cut short.
+    return Wrap(
+      spacing: AppSpacing.lg,
+      children: <Widget>[
+        for (final ReplicationTour each in ReplicationTour.values)
+          Semantics(
+            button: true,
+            selected: each == tour,
+            inMutuallyExclusiveGroup: true,
+            child: GestureDetector(
+              key: ValueKey<String>('replication-tour-${each.name}'),
+              behavior: HitTestBehavior.opaque,
+              onTap: each == tour ? null : () => onChosen(each),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: IntrinsicWidth(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        each.title,
+                        style: theme.textTheme.titleSmall!.copyWith(
+                          color: each == tour
+                              ? colors.onSurface
+                              : colors.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: each == tour
+                              ? colors.primary
+                              : colors.primary.withValues(alpha: 0),
+                          borderRadius: BorderRadius.circular(1),
+                        ),
+                        child: const SizedBox(height: 2),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// A card over the scene, on the app's raised surface.
+class _SceneCard extends StatelessWidget {
+  const _SceneCard({
+    required this.child,
+    this.padding = const EdgeInsets.all(AppSpacing.sm),
+    super.key,
+  });
+  final Widget child;
+
+  /// Its room from the scene's edges.
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: padding,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.surfaceContainer,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: colors.outline),
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.lg,
+              vertical: AppSpacing.md,
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// What a tapped protein is: its name beside its colour, and what it does.
+class _ProteinCard extends StatelessWidget {
+  const _ProteinCard(this.protein, this.inks);
+  final ProteinKind protein;
+  final ReplicationInks inks;
+
+  Color get _color => inks[switch (protein) {
+    ProteinKind.helicase ||
+    ProteinKind.mcm ||
+    ProteinKind.cdc45 ||
+    ProteinKind.gins => SceneInk.helicase,
+    ProteinKind.topoisomerase => SceneInk.topoisomerase,
+    ProteinKind.rpa => SceneInk.rpa,
+    ProteinKind.primase => SceneInk.primase,
+    ProteinKind.polEpsilon || ProteinKind.polDelta => SceneInk.polymerase,
+    ProteinKind.pcna => SceneInk.clamp,
+    ProteinKind.rfc => SceneInk.rfc,
+    ProteinKind.fen1 => SceneInk.nuclease,
+    ProteinKind.ligase => SceneInk.ligase,
+    ProteinKind.orc => SceneInk.orc,
+    ProteinKind.cdc6 => SceneInk.cdc6,
+    ProteinKind.cdt1 => SceneInk.cdt1,
+  }];
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: _SceneCard(
+        key: const ValueKey<String>('replication-protein'),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: _color,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Flexible(
+                  child: Text(protein.title, style: theme.textTheme.titleSmall),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(protein.role, style: theme.textTheme.bodyMedium),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// On a tour's last frame: what it showed, in two lines, with the way to
+/// see it again and the way to the other tour.
+class _Recap extends StatelessWidget {
+  const _Recap({
+    required this.other,
+    required this.onReplay,
+    required this.onOther,
+  });
+
+  final ReplicationTour other;
+  final VoidCallback onReplay;
+  final ValueChanged<ReplicationTour> onOther;
+
+  static const Size _button = Size(96, 44);
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: _SceneCard(
+        key: const ValueKey<String>('replication-recap'),
+        // Down to the scene's foot, so no word of the scene shows cut off
+        // under it.
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.sm,
+          AppSpacing.sm,
+          AppSpacing.sm,
+          0,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('One DNA, copied into two', style: theme.textTheme.titleSmall),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              'Each copy keeps one old strand and gains one new strand.',
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            // As wide as their words, side by side: the card is over the
+            // picture it sums up, and leaves most of it in sight.
+            Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.xs,
+              children: <Widget>[
+                FilledButton(
+                  style: FilledButton.styleFrom(minimumSize: _button),
+                  onPressed: onReplay,
+                  child: const Text('Replay'),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(minimumSize: _button),
+                  onPressed: () => onOther(other),
+                  child: Text(other.title),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -418,9 +894,13 @@ class _ScienceSheet extends StatelessWidget {
                   'counted. The scene samples bases and enlarges and '
                   'separates the proteins to expose their work. Shapes, spacing '
                   'and motion are illustrative. The camera visits processes that '
-                  'occur together. Playback takes 3 min 32 s at 1×; this is a '
-                  'teaching sequence, not a cellular clock. Chromatin, '
-                  'proofreading and most accessory factors are outside this view.',
+                  'occur together. In the close-ups each base wears its '
+                  'letter, and a new base is seen arriving to pair. The full '
+                  'tour takes 3 min 32 s at 1× and the essentials tour a '
+                  'little over a minute, leaving stretches of the same model '
+                  'out; this is a teaching sequence, not a cellular clock. '
+                  'Chromatin, proofreading and most accessory factors are '
+                  'outside this view.',
             ),
             Text('Research & structures', style: text.titleSmall),
             const SizedBox(height: 8),

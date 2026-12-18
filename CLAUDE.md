@@ -204,27 +204,62 @@ is gone, and is not to come back (the user's word of 2026-12-16, when the
 tour was restored after its removal of 2026-11-13). It began in the lab
 and left it; links from then (`/lab/replication`, `/lab/replication/<slug>`)
 redirect. `replication_routes.dart` wraps it in `AppTheme.analysis`, which the
-lab's shell used to give it. A 212 s guided tour (`ReplicationTimeline`,
-chapters in `replication_tour.dart`) on an illustrative sequence
+lab's shell used to give it. A guided tour in two lengths on one model and
+one clock (`ReplicationTour`, the user's ask of 2026-12-18), named over the
+scene as search names its lists: **Essentials**, which the page opens on,
+67 s, and **Full detail**, 212 s (`ReplicationTimeline(tour)`; a moment or a
+timeline that names no tour is the full one's). The full tour's chapters are
+`ReplicationChapter`, on an illustrative sequence
 (`GenomeReplication`): an A/T-rich origin licensed
 by ORC, Cdc6 and Cdt1 with an MCM2–7 double hexamer, fired into two CMGs and
 a bubble, then the upper fork through two Okazaki fragments, topoisomerase
-II, primer replacement and ligation, ending on the whole bubble. The lower
+II, primer replacement and ligation, ending on the whole bubble. The
+essentials tour is that model abridged to the fork's story in eight stops
+(`TourStop`, each a chapter's view): one DNA becomes two, helicase, primer,
+DNA polymerase, leading strand, lagging strand, fragments joined, two DNA
+molecules. Its captions are one plain sentence each, naming one protein at
+most, none in the opening; its labels are plain and few. Where it leaves the
+model's time out it cuts behind a dissolve (`TourStop.cut`,
+`ReplicationMoment.shown`): the scene goes to the ground and comes back, and
+nothing visible jumps. A tap on the other tour's name keeps the model's
+moment (`ReplicationTour.secondAt`). The lower
 fork is the upper one turned 180° about the origin: the model mirrors its
 pieces onto the other template (`ReplicationFrame.pieces`), and the painter
 draws a turned pass. Everything on screen is a continuous function of time:
 exact strand ends (`DaughterPiece`), staged as keyed values
-(`ReplicationStaging`), and `replication_smoothness_test` walks the tour at
+(`ReplicationStaging`), and `replication_smoothness_test` walks both tours at
 60 fps and fails on any jump, pop or kink. One colour per strand, from theme
-tokens (`ReplicationInks`): grey parental, teal new DNA, amber RNA. The DNA
-and the rings (`replication_rings.dart`: PCNA, MCM2–7, RFC, ORC) are drawn
-flat, the rings in two halves round the DNA; the other proteins are lit,
-folded envelopes, and topoisomerase II has its own (`replication_topo.dart`).
+tokens (`ReplicationInks`): grey parental, teal new DNA, amber RNA.
+**Everything is drawn flat** (the user's ask of 2026-12-18): the rings
+(`replication_rings.dart`: PCNA, MCM2–7, RFC, ORC) in two halves round the
+DNA, and every other protein as a block with its own outline
+(`ProteinShape`, `replication_molecules.dart`; topoisomerase II in
+`replication_topo.dart`), a face over walls one step darker (`sideOf`) and
+edges a further step (`edgeOf`). The lit, folded envelopes
+(`ReplicationMolecules.paintFolded`) and the active-site glow are retired:
+don't bring a gradient, shadow or highlight back. An enzyme the DNA runs
+through is two jaws over a floor drawn behind the DNA, so the strands inside
+show; one that makes a strand stands ahead of the 3′ end it extends, clear
+of the clamp behind it. In the close-ups the bases are lettered, on tiles of
+their strand's colour, and each new base is seen arriving to pair
+(`ReplicationGeometry.arrival`); letters are paths, drawn only where one is
+at least 7 px high (`ReplicationScene.lettering`). A tap on a protein holds
+the frame and names it with one line (`ProteinKind`, `SceneLayout.proteinAt`);
+a tap elsewhere plays on. A tour's last frame carries a recap with Replay and
+the other tour. In the "Two forks" overview no protein covers another and the
+new strands are in sight (`replication_forks_test`).
 One colour is not the theme's: a firing ATPase site warms towards `_warm`,
 written out in `replication_rings.dart`, as it was before the removal.
-A label's line must land on what it names (`replication_targets_test`).
+A label's line must land on what it names (`replication_targets_test`, both
+tours).
 Its player is the shared `TransportBar` (`lib/shared/motion/`), which came
-back with it and which nothing else uses.
+back with it and which nothing else uses; it and the scrubber are used at
+their defaults.
+`REPLICATION_DESIGN_SHOTS=<dir> flutter test test/replication_design_render_check.dart`
+writes both tours at 390 and 320 px;
+`REPLICATION_FRAME_TIMES=1 flutter test test/replication_frame_time_check.dart`
+times every frame of both on the host, and `tool/replication_frames.dart` is
+the entrypoint that measures a release build on a device.
 `docs/design/replication-fork.md` has the design and its sources.
 
 ## Peptide Language Model (`lib/features/peptide_lm/`)
